@@ -171,3 +171,20 @@ any ticket the token can reach.
   schema and passes the lane validator (anti-drift).
 - `apps/www/src/app/api/webhooks/github/mirror-intake.test.ts` — skill present / absent, tracker
   failure at intake, shadow installation.
+
+## Amendment 2026-11-23 (#762 S1): a second control-plane writer at intake
+
+A promotion PR that names two or more tickets and delivers none of them gets no agent run (#761).
+#762 S1 adds a second control-plane writer on that path: at intake, after the no-ticket notice, it
+leaves a neutral branch record comment on each ticket the promotion carries. The bounds:
+
+- It adds ticket comments only. It never moves a stage.
+- Its keys come from GitHub PR fields plus tracker reads (same-repo merge records), never from
+  agent output.
+- It writes only with `AUTOMATA_TRACKER_WRITES=live`; otherwise it makes no tracker write.
+- It runs after the webhook reply (`deferWebhookWork`), so the delivery never waits on the tracker.
+- The finish hook remains the single writer of audit verdicts and stage moves. I2 and I3 are
+  unchanged for them.
+
+Code: `apps/www/src/server-lib/tracker/branch-record.ts`, scheduled from
+`apps/www/src/app/api/webhooks/github/mirror-intake.ts`.

@@ -1773,6 +1773,10 @@ describe("GitHub webhook route", () => {
         const data = await response.json();
 
         expect(handlePullRequestMirror).toHaveBeenCalledTimes(1);
+        // #762 S1: the delivery id reaches the mirror handler.
+        expect(vi.mocked(handlePullRequestMirror).mock.calls[0]![1]).toEqual(
+          expect.any(String),
+        );
         expect(response.status).toBe(200);
         expect(data).toMatchObject({
           skipped: true,

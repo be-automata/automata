@@ -143,8 +143,8 @@ export async function POST(request: NextRequest) {
   // the 10s limit; a WebhookSkip still fast-acks with `skipped: true` (WI-8).
   webhooks.on(
     ["pull_request.review_requested", "pull_request.closed"],
-    async ({ payload }) => {
-      await handlePullRequestMirror(payload);
+    async ({ id, payload }) => {
+      await handlePullRequestMirror(payload, id);
     },
   );
   // R5: a self-heal fix PR a person merged or closed. A sibling of the closed

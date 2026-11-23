@@ -41,6 +41,8 @@ import {
 } from "@/server-lib/tracker/tracker-context";
 import { errorStatus } from "@/server-lib/task/github-errors";
 import { describeTrackerError } from "@/server-lib/tracker/tracker-types";
+import { runBranchRecords } from "@/server-lib/tracker/branch-record";
+import { deferWebhookWork } from "./defer-webhook-work";
 import { WebhookSkip } from "./webhook-skip";
 
 /**
@@ -155,6 +157,8 @@ type MergedPrSkillResult =
   | {
       kind: "no_ticket";
       referencedCount: number;
+      referencedKeys: string[];
+      config: TrackerConfig;
       notice: MarkerCommentResult;
     };
 
@@ -219,7 +223,19 @@ async function buildMergedPrSkillMessage({
         kind: "no_ticket",
         notice,
         referencedCount: decision.extraction.referencedKeys.length,
+        referencedKeys: [...decision.extraction.referencedKeys],
+        config: decision.config,
       };
+    }
+    // The notice was not posted, so the run falls back to a thread and the
+    // finish posts it; branch records (#762 S1) hang off the posted notice.
+    if (decision.extraction.referencedKeys.length > 1) {
+      console.log("[mirror-intake] branch records skipped: notice not posted", {
+        repoFullName,
+        prNumber: intent.prNumber,
+        skipped: "branch_records",
+        reason: "notice_not_posted",
+      });
     }
   }
 
@@ -410,16 +426,106 @@ async function buildTrackerBlockSafely({
   return trackerContextNotice("Tracker unavailable.");
 }
 
+/**
+ * #762 S1: after the no-ticket notice, leave a branch record on each carried
+ * ticket. Runs after the webhook reply; the Octokit is built inside the work.
+ */
+function scheduleBranchRecords({
+  repoFullName,
+  installationId,
+  deliveryId,
+  intent,
+  config,
+  referencedKeys,
+  notice,
+}: {
+  repoFullName: string;
+  installationId: number | undefined;
+  deliveryId: string | undefined;
+  intent: MergedPrIntent;
+  config: TrackerConfig;
+  referencedKeys: readonly string[];
+  notice: MarkerCommentResult | null;
+}): void {
+  const { mergeCommitSha, htmlUrl, baseBranch } = intent;
+  const missing =
+    notice === null
+      ? "notice_not_posted"
+      : referencedKeys.length === 0
+        ? "no_referenced_keys"
+        : !mergeCommitSha
+          ? "no_merge_sha"
+          : !htmlUrl
+            ? "no_pr_url"
+            : !baseBranch
+              ? "no_base_branch"
+              : null;
+  if (missing !== null || !mergeCommitSha || !htmlUrl || !baseBranch) {
+    console.log("[mirror-intake] branch records skipped", {
+      repoFullName,
+      prNumber: intent.prNumber,
+      skipped: "branch_records",
+      reason: missing ?? "incomplete",
+    });
+    return;
+  }
+  const [owner, repo] = parseRepoFullName(repoFullName);
+  deferWebhookWork({
+    deliveryId,
+    eventName: "pull_request.closed",
+    label: "branch records",
+    work: async () => {
+      const octokit = await getOctokitForApp({
+        owner,
+        repo,
+        ...(installationId === undefined ? {} : { installationId }),
+      });
+      const result = await runBranchRecords({
+        referencedKeys,
+        repoFullName,
+        prNumber: intent.prNumber,
+        prUrl: htmlUrl,
+        baseBranch,
+        mergeSha: mergeCommitSha,
+        live: config.writes === "live",
+        tracker: createTrackerClient(config, {
+          timeoutMs: INTAKE_TRACKER_TIMEOUT_MS,
+        }),
+        comments: createAuditCommentClient({
+          octokit,
+          owner,
+          repo,
+          prNumber: intent.prNumber,
+          botLogin: resolveBotLogin(),
+          since: intent.mergedAt ?? undefined,
+        }),
+        logger: {
+          warn: (message, meta) =>
+            console.warn(`[mirror-intake] ${message}`, meta),
+        },
+      });
+      console.log("[mirror-intake] branch records done", {
+        repoFullName,
+        prNumber: intent.prNumber,
+        ...result,
+      });
+    },
+  });
+}
+
 export async function createMirrorTask({
   repoFullName,
   installationId,
   accountLogin,
   intent,
+  deliveryId,
 }: {
   repoFullName: string;
   installationId: number | string | null | undefined;
   accountLogin?: string | null;
   intent: MirrorIntent;
+  /** The webhook delivery id, for the deferred work's log line. */
+  deliveryId?: string;
 }): Promise<void> {
   // A repo-level webhook delivery carries no installation, so a repo wired that
   // way could never reach this lane. Resolve it from the App for a merged PR
@@ -497,6 +603,17 @@ export async function createMirrorTask({
         notice: skillMessage.notice,
       },
     );
+    if (intent.kind === "pr-merged") {
+      scheduleBranchRecords({
+        repoFullName,
+        installationId: appInstallationId,
+        deliveryId,
+        intent,
+        config: skillMessage.config,
+        referencedKeys: skillMessage.referencedKeys,
+        notice: skillMessage.notice,
+      });
+    }
     return;
   }
   if (viaRepoLookup && !skillMessage) {
