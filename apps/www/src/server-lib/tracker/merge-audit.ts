@@ -621,6 +621,46 @@ export function isReplaceableAuditNotice(body: string): boolean {
   );
 }
 
+const NO_TICKET_NOTICE_LINE =
+  /^(?:No ticket reference was found in this PR's title, description or branch name\. |This PR mentions .+ but names none as the ticket it delivers\. |This PR mentions .+ and delivers none of them, so there is nothing to audit here\. )/;
+
+/** First words of the notice line a branch-record comment (#762 S1) opens with. */
+export const BRANCH_RECORD_SUMMARY_PREFIX = "Branch record summary:";
+
+function isSingleNoticeComment(
+  body: string,
+  noticeLine: (line: string) => boolean,
+): boolean {
+  const lines = body.split("\n");
+  return (
+    lines.length >= 4 &&
+    lines[1] === "## Post-merge ticket audit" &&
+    lines[2] === "" &&
+    noticeLine(lines[3] ?? "")
+  );
+}
+
+/**
+ * True when a marker comment is the no-ticket notice (#761): header, blank
+ * line, one of the three `renderNoTicketNotice` variants.
+ */
+export function isNoTicketNotice(body: string): boolean {
+  return (
+    body.split("\n").length === 4 &&
+    isSingleNoticeComment(body, (line) => NO_TICKET_NOTICE_LINE.test(line))
+  );
+}
+
+/**
+ * True when a marker comment opens with the branch-record summary line
+ * (#762 S1). The body may continue past the fourth line.
+ */
+export function hasBranchRecordSummary(body: string): boolean {
+  return isSingleNoticeComment(body, (line) =>
+    line.startsWith(BRANCH_RECORD_SUMMARY_PREFIX),
+  );
+}
+
 /**
  * True when a ticket comment is THIS feature's record of the given PR's merge.
  *

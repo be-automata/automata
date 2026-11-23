@@ -8,7 +8,9 @@ import {
 } from "./merge-audit-finish";
 import { resolveTrackerConfig } from "./tracker-config";
 import {
+  BRANCH_RECORD_SUMMARY_PREFIX,
   isReplaceableAuditNotice,
+  renderNoTicketNotice,
   renderNoticeComment,
   renderProviderAuditNotice,
   renderUnusableAuditNotice,
@@ -295,5 +297,88 @@ describe("createAuditCommentClient — replace-notice (#441)", () => {
     ).toBe("kept_existing");
     expect(onAudit.rest.issues.updateComment).not.toHaveBeenCalled();
     expect(onAudit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("createAuditCommentClient — replace-branch-record (#762 S1)", () => {
+  // Card: protects=the branch-record comment replaces only the no-ticket
+  // notice or an older summary; fails_when=a full audit or a human comment is
+  // overwritten, or an identical body is re-posted; no_claim=the summary text.
+  const record = (summary: string) =>
+    renderNoticeComment(7, `${BRANCH_RECORD_SUMMARY_PREFIX} ${summary}`);
+  const noTicket = renderNoticeComment(
+    7,
+    renderNoTicketNotice({
+      referencedKeys: ["ACME-1", "ACME-2"],
+      projects: [],
+    }),
+  );
+  const run = (
+    existing: Array<{ id: number; login: string | null; body: string }>,
+    body: string,
+  ) => {
+    const octokit = fakeOctokit(existing);
+    return {
+      octokit,
+      result: client(octokit).upsertMarkerComment(
+        MARKER,
+        body,
+        "replace-branch-record",
+      ),
+    };
+  };
+
+  it("replaces a no-ticket notice", async () => {
+    const next = record("2 recorded");
+    const { octokit, result } = run(
+      [{ id: 2, login: BOT, body: noTicket }],
+      next,
+    );
+    expect(await result).toBe("updated");
+    expect(octokit.rest.issues.updateComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 2, body: next }),
+    );
+  });
+
+  it("replaces an older branch-record summary", async () => {
+    const { octokit, result } = run(
+      [{ id: 4, login: BOT, body: record("1 recorded") }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("updated");
+    expect(octokit.rest.issues.updateComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an identical body without an update call", async () => {
+    const same = record("2 recorded");
+    const { octokit, result } = run([{ id: 5, login: BOT, body: same }], same);
+    expect(await result).toBe("kept_existing");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+    expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it("keeps a full audit", async () => {
+    const audit = `${MARKER}\n## Post-merge ticket audit\n\n### ACME-1\nAC-1 met.`;
+    const { octokit, result } = run(
+      [{ id: 6, login: BOT, body: audit }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("kept_existing");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("creates when there is no own comment", async () => {
+    const { octokit, result } = run([], record("2 recorded"));
+    expect(await result).toBe("created");
+    expect(octokit.rest.issues.createComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a marker comment that is not the bot's", async () => {
+    const { octokit, result } = run(
+      [{ id: 7, login: "someone", body: noTicket }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("created");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
   });
 });

@@ -10,7 +10,11 @@ import {
 import { createTrackerClient } from "./tracker-client";
 import { resolveTrackerConfig, type TrackerConfig } from "./tracker-config";
 import { describeTrackerError } from "./tracker-types";
-import { isReplaceableAuditNotice } from "./merge-audit";
+import {
+  hasBranchRecordSummary,
+  isNoTicketNotice,
+  isReplaceableAuditNotice,
+} from "./merge-audit";
 import type { ProviderUnavailable } from "@/agent/msg/classify-provider-result";
 
 /**
@@ -84,6 +88,13 @@ export function createAuditCommentClient({
         !isReplaceableAuditNotice(own.body ?? "")
       ) {
         return "kept_existing";
+      }
+      if (mode === "replace-branch-record") {
+        const ownBody = own.body ?? "";
+        if (ownBody === body) return "kept_existing";
+        if (!isNoTicketNotice(ownBody) && !hasBranchRecordSummary(ownBody)) {
+          return "kept_existing";
+        }
       }
       await octokit.rest.issues.updateComment({
         owner,

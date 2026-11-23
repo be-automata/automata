@@ -9,6 +9,7 @@ import {
   isBlockerNotice,
   isClearedIssue,
   isMergeRecord,
+  isNoTicketNotice,
   isReplaceableAuditNotice,
   isTerminalIssue,
   mergeAuditMarker,
@@ -16,6 +17,7 @@ import {
   renderNoTicketNotice,
   renderPrComment,
   renderTrackerComment,
+  renderUnusableAuditNotice,
   sanitizeInline,
   scoreCriteria,
   type TicketAuditResult,
@@ -792,5 +794,27 @@ describe("renderNoTicketNotice", () => {
       }),
     );
     expect(isReplaceableAuditNotice(body)).toBe(false);
+  });
+});
+
+describe("isNoTicketNotice (#762 S1)", () => {
+  it("matches the 0, 1 and 2+ key variants", () => {
+    for (const referencedKeys of [[], ["ACME-1"], ["ACME-1", "ACME-2"]]) {
+      const body = renderNoticeComment(
+        7,
+        renderNoTicketNotice({ referencedKeys, projects: ["ACME"] }),
+      );
+      expect(isNoTicketNotice(body)).toBe(true);
+    }
+  });
+
+  it("rejects a full audit body and a run-failure notice", () => {
+    const audit = `${mergeAuditMarker(7)}\n## Post-merge ticket audit\n\n### ACME-1\nAC-1 met.`;
+    expect(isNoTicketNotice(audit)).toBe(false);
+    const failure = renderNoticeComment(
+      7,
+      renderUnusableAuditNotice(["ACME-1"]),
+    );
+    expect(isNoTicketNotice(failure)).toBe(false);
   });
 });
