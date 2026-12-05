@@ -1,12 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getOctokitForApp } from "@/lib/github";
+import { resolveBotLogin } from "@/server-lib/review/bot-login";
 
 import {
   createAuditCommentClient,
   runMergeAuditAtFinish,
 } from "./merge-audit-finish";
-import { resolveTrackerConfig } from "./tracker-config";
+import { resolveTrackerConfig, type TrackerConfig } from "./tracker-config";
 import {
   BRANCH_RECORD_SUMMARY_PREFIX,
   isReplaceableAuditNotice,
@@ -380,5 +381,96 @@ describe("createAuditCommentClient — replace-branch-record (#762 S1)", () => {
     );
     expect(await result).toBe("created");
     expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("runBranchRecordsForMergedPr (#762 S1)", () => {
+  const PR_URL = "https://github.com/acme-inc/acme-core/pull/7";
+  const config = { writes: "live" } as unknown as TrackerConfig;
+
+  // The global test setup already loads merge-audit-finish with the real
+  // tracker client, so the module graph is reset to mock it for this suite.
+  const createTrackerClient = vi.fn();
+  let runBranchRecordsForMergedPr: typeof import("./merge-audit-finish").runBranchRecordsForMergedPr;
+  let getOctokit: typeof getOctokitForApp;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    createTrackerClient.mockReset();
+    vi.doMock("./tracker-client", () => ({ createTrackerClient }));
+    ({ runBranchRecordsForMergedPr } = await import("./merge-audit-finish"));
+    ({ getOctokitForApp: getOctokit } = await import("@/lib/github"));
+    vi.mocked(getOctokit).mockClear();
+  });
+
+  afterEach(() => {
+    vi.doUnmock("./tracker-client");
+  });
+
+  function trackerWith(comments: Record<string, string[]>) {
+    const getIssue = vi.fn(async (key: string) => ({
+      key,
+      comments: (comments[key] ?? []).map((text, index) => ({
+        id: `c${index}`,
+        text,
+      })),
+    }));
+    const addComment = vi.fn(async () => {});
+    createTrackerClient.mockReturnValue({
+      getIssue,
+      addComment,
+    });
+    return { getIssue, addComment };
+  }
+
+  const run = () =>
+    runBranchRecordsForMergedPr({
+      repoFullName: "acme-inc/acme-core",
+      installationId: 99,
+      prNumber: 7,
+      prUrl: PR_URL,
+      baseBranch: "staging",
+      mergeSha: "0123456789abcdef0123456789abcdef01234567",
+      referencedKeys: ["ACME-1"],
+      config,
+      logger: { warn: vi.fn() },
+    });
+
+  it("never mints an octokit when no key is carried", async () => {
+    trackerWith({ "ACME-1": ["nothing here"] });
+    const result = await run();
+    expect(result.outcome).toBe("none_carried");
+    expect(getOctokit).not.toHaveBeenCalled();
+    expect(createTrackerClient).toHaveBeenCalledWith(config, {
+      timeoutMs: 4_000,
+    });
+  });
+
+  it("mints the octokit on the first PR comment write, with the installation id", async () => {
+    const { addComment } = trackerWith({
+      "ACME-1": ["PR merged: https://github.com/acme-inc/acme-core/pull/3"],
+    });
+    const octokit = fakeOctokit([
+      {
+        id: 5,
+        login: resolveBotLogin(),
+        body: renderNoticeComment(
+          7,
+          renderNoTicketNotice({ referencedKeys: ["ACME-1"], projects: [] }),
+        ),
+      },
+    ]);
+    vi.mocked(getOctokit).mockResolvedValue(
+      octokit as unknown as Awaited<ReturnType<typeof getOctokitForApp>>,
+    );
+    const result = await run();
+    expect(addComment).toHaveBeenCalledTimes(1);
+    expect(getOctokit).toHaveBeenCalledTimes(1);
+    expect(getOctokit).toHaveBeenCalledWith({
+      owner: "acme-inc",
+      repo: "acme-core",
+      installationId: 99,
+    });
+    expect(result.outcome).toBe("processed");
   });
 });

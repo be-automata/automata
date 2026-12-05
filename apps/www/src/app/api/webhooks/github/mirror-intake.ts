@@ -27,7 +27,10 @@ import {
   renderNoticeComment,
 } from "@/server-lib/tracker/merge-audit";
 import type { MarkerCommentResult } from "@/server-lib/tracker/execute-merge-audit";
-import { createAuditCommentClient } from "@/server-lib/tracker/merge-audit-finish";
+import {
+  createAuditCommentClient,
+  runBranchRecordsForMergedPr,
+} from "@/server-lib/tracker/merge-audit-finish";
 import { createTrackerClient } from "@/server-lib/tracker/tracker-client";
 import {
   resolveTrackerConfig,
@@ -41,7 +44,6 @@ import {
 } from "@/server-lib/tracker/tracker-context";
 import { errorStatus } from "@/server-lib/task/github-errors";
 import { describeTrackerError } from "@/server-lib/tracker/tracker-types";
-import { runBranchRecords } from "@/server-lib/tracker/branch-record";
 import { deferWebhookWork } from "./defer-webhook-work";
 import { WebhookSkip } from "./webhook-skip";
 
@@ -156,7 +158,6 @@ type MergedPrSkillResult =
   // The PR delivers no ticket: the notice is on the PR, no thread is needed (#761).
   | {
       kind: "no_ticket";
-      referencedCount: number;
       referencedKeys: string[];
       config: TrackerConfig;
       notice: MarkerCommentResult;
@@ -222,19 +223,18 @@ async function buildMergedPrSkillMessage({
       return {
         kind: "no_ticket",
         notice,
-        referencedCount: decision.extraction.referencedKeys.length,
         referencedKeys: [...decision.extraction.referencedKeys],
         config: decision.config,
       };
     }
     // The notice was not posted, so the run falls back to a thread and the
     // finish posts it; branch records (#762 S1) hang off the posted notice.
-    if (decision.extraction.referencedKeys.length > 1) {
+    if (decision.extraction.referencedKeys.length >= 1) {
       console.log("[mirror-intake] branch records skipped: notice not posted", {
         repoFullName,
         prNumber: intent.prNumber,
         skipped: "branch_records",
-        reason: "notice_not_posted",
+        referencedCount: decision.extraction.referencedKeys.length,
       });
     }
   }
@@ -428,7 +428,7 @@ async function buildTrackerBlockSafely({
 
 /**
  * #762 S1: after the no-ticket notice, leave a branch record on each carried
- * ticket. Runs after the webhook reply; the Octokit is built inside the work.
+ * ticket. Runs after the webhook reply; the clients are built inside the work.
  */
 function scheduleBranchRecords({
   repoFullName,
@@ -437,7 +437,6 @@ function scheduleBranchRecords({
   intent,
   config,
   referencedKeys,
-  notice,
 }: {
   repoFullName: string;
   installationId: number | undefined;
@@ -445,70 +444,56 @@ function scheduleBranchRecords({
   intent: MergedPrIntent;
   config: TrackerConfig;
   referencedKeys: readonly string[];
-  notice: MarkerCommentResult | null;
 }): void {
-  const { mergeCommitSha, htmlUrl, baseBranch } = intent;
-  const missing =
-    notice === null
-      ? "notice_not_posted"
-      : referencedKeys.length === 0
-        ? "no_referenced_keys"
-        : !mergeCommitSha
-          ? "no_merge_sha"
-          : !htmlUrl
-            ? "no_pr_url"
-            : !baseBranch
-              ? "no_base_branch"
-              : null;
-  if (missing !== null || !mergeCommitSha || !htmlUrl || !baseBranch) {
+  const { mergeCommitSha, htmlUrl, baseBranch, prNumber, mergedAt } = intent;
+  if (!mergeCommitSha || !htmlUrl || !baseBranch) {
+    let reason = "no_base_branch";
+    if (!mergeCommitSha) reason = "no_merge_sha";
+    else if (!htmlUrl) reason = "no_pr_url";
     console.log("[mirror-intake] branch records skipped", {
       repoFullName,
-      prNumber: intent.prNumber,
+      prNumber,
       skipped: "branch_records",
-      reason: missing ?? "incomplete",
+      reason,
     });
     return;
   }
-  const [owner, repo] = parseRepoFullName(repoFullName);
   deferWebhookWork({
     deliveryId,
     eventName: "pull_request.closed",
     label: "branch records",
     work: async () => {
-      const octokit = await getOctokitForApp({
-        owner,
-        repo,
-        ...(installationId === undefined ? {} : { installationId }),
-      });
-      const result = await runBranchRecords({
-        referencedKeys,
+      const result = await runBranchRecordsForMergedPr({
         repoFullName,
-        prNumber: intent.prNumber,
+        installationId,
+        prNumber,
         prUrl: htmlUrl,
         baseBranch,
         mergeSha: mergeCommitSha,
-        live: config.writes === "live",
-        tracker: createTrackerClient(config, {
-          timeoutMs: INTAKE_TRACKER_TIMEOUT_MS,
-        }),
-        comments: createAuditCommentClient({
-          octokit,
-          owner,
-          repo,
-          prNumber: intent.prNumber,
-          botLogin: resolveBotLogin(),
-          since: intent.mergedAt ?? undefined,
-        }),
-        logger: {
-          warn: (message, meta) =>
-            console.warn(`[mirror-intake] ${message}`, meta),
-        },
+        mergedAt,
+        referencedKeys,
+        config,
       });
       console.log("[mirror-intake] branch records done", {
         repoFullName,
-        prNumber: intent.prNumber,
-        ...result,
+        prNumber,
+        outcome: result.outcome,
+        carried: result.carried.length,
+        written: result.written.length,
+        skippedExisting: result.skippedExisting.length,
+        failed: result.failed.length,
+        notCarried: result.notCarried.length,
+        unreadable: result.unreadable.length,
+        commentError: result.commentError,
       });
+      // The throw lets deferWebhookWork's redeliver log carry the delivery id.
+      if (
+        result.outcome === "error" ||
+        result.failed.length > 0 ||
+        result.commentError
+      ) {
+        throw new Error(`branch records incomplete: ${result.outcome}`);
+      }
     },
   });
 }
@@ -599,11 +584,14 @@ export async function createMirrorTask({
         repoFullName,
         prNumber: githubPRNumber,
         outcome: "no_ticket",
-        referencedCount: skillMessage.referencedCount,
+        referencedCount: skillMessage.referencedKeys.length,
         notice: skillMessage.notice,
       },
     );
-    if (intent.kind === "pr-merged") {
+    if (
+      intent.kind === "pr-merged" &&
+      skillMessage.referencedKeys.length >= 1
+    ) {
       scheduleBranchRecords({
         repoFullName,
         installationId: appInstallationId,
@@ -611,7 +599,6 @@ export async function createMirrorTask({
         intent,
         config: skillMessage.config,
         referencedKeys: skillMessage.referencedKeys,
-        notice: skillMessage.notice,
       });
     }
     return;

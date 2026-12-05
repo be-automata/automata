@@ -11,6 +11,7 @@ import {
   isMergeRecord,
   isNoTicketNotice,
   isReplaceableAuditNotice,
+  mergedPrNumberOf,
   isTerminalIssue,
   mergeAuditMarker,
   renderNoticeComment,
@@ -794,6 +795,51 @@ describe("renderNoTicketNotice", () => {
       }),
     );
     expect(isReplaceableAuditNotice(body)).toBe(false);
+  });
+});
+
+describe("mergedPrNumberOf", () => {
+  const base = "https://github.com/acme-inc/acme-core";
+
+  it("returns every PR recorded as merged through the repository", () => {
+    const text = `PR merged: ${base}/pull/4 (merged by a)\nnote\nPR merged: ${base}/pull/41`;
+    expect(mergedPrNumberOf(text, base)).toEqual([4, 41]);
+  });
+
+  it("reads the whole number: /pull/4 is not /pull/41", () => {
+    expect(mergedPrNumberOf(`PR merged: ${base}/pull/412`, base)).toEqual([
+      412,
+    ]);
+  });
+
+  it("matches owner and repo case-insensitively", () => {
+    expect(
+      mergedPrNumberOf(`PR merged: ${base.toUpperCase()}/pull/9`, base),
+    ).toEqual([9]);
+  });
+
+  it("matches the repository literally, on its own host", () => {
+    expect(
+      mergedPrNumberOf(
+        `PR merged: https://github.com/acme-inc/acmeXcore/pull/1`,
+        "https://github.com/acme-inc/acme.core",
+      ),
+    ).toEqual([]);
+    expect(
+      mergedPrNumberOf(
+        "PR merged: https://git.corp.example/o/r/pull/3",
+        "https://git.corp.example/o/r",
+      ),
+    ).toEqual([3]);
+    expect(
+      mergedPrNumberOf("PR merged: https://git.corp.example/o/r/pull/3", base),
+    ).toEqual([]);
+  });
+
+  it("ignores a pasted link and a sibling repository sharing the prefix", () => {
+    expect(mergedPrNumberOf(`see PR merged: ${base}/pull/4`, base)).toEqual([]);
+    expect(mergedPrNumberOf(`${base}/pull/4`, base)).toEqual([]);
+    expect(mergedPrNumberOf(`PR merged: ${base}-x/pull/4`, base)).toEqual([]);
   });
 });
 

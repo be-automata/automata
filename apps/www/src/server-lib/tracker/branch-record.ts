@@ -1,6 +1,7 @@
 import { withTimeout } from "@/lib/with-timeout";
 
 import type {
+  AuditCommentClient,
   MarkerCommentResult,
   MergeAuditLogger,
 } from "./execute-merge-audit";
@@ -9,6 +10,7 @@ import {
   BRANCH_RECORD_SUMMARY_PREFIX,
   inlineCode,
   mergeAuditMarker,
+  mergedPrNumberOf,
   sanitizeInline,
 } from "./merge-audit";
 import type { TrackerClient, TrackerComment } from "./tracker-types";
@@ -16,20 +18,16 @@ import type { TrackerClient, TrackerComment } from "./tracker-types";
 /** First line of the record left on a carried ticket — see `isBranchRecord`. */
 export const BRANCH_RECORD_PREFIX = "Branch record: ";
 
-/** Overall budget for one run: Cloudflare keeps deferred work alive ~30s. */
+/**
+ * Overall budget for one run: Cloudflare keeps deferred work alive ~30s.
+ * `withTimeout` only stops WAITING: it does not cancel in-flight tracker
+ * writes, which may still land after the run reports "error". `execute`
+ * therefore checks the deadline again before the PR comment.
+ */
 export const BRANCH_RECORD_DEADLINE_MS = 20_000;
 
 const SHORT_SHA_LENGTH = 7;
 const BASE_BRANCH_MAX_LENGTH = 100;
-
-/** The one GitHub write S1 performs: replace the PR's marker comment. */
-export interface BranchRecordCommentClient {
-  upsertMarkerComment(
-    marker: string,
-    body: string,
-    mode: "replace-branch-record",
-  ): Promise<MarkerCommentResult>;
-}
 
 export interface CarriedKey {
   key: string;
@@ -44,7 +42,8 @@ export interface CarriedKeys {
 }
 
 function branchLabel(baseBranch: string): string {
-  return inlineCode(sanitizeInline(baseBranch, BASE_BRANCH_MAX_LENGTH));
+  // inlineCode sanitizes once; sanitizing first would escape `\[` twice.
+  return inlineCode(baseBranch, BASE_BRANCH_MAX_LENGTH);
 }
 
 /** The first-line text written on a carried ticket. */
@@ -78,19 +77,17 @@ export function isBranchRecord(commentText: string, prUrl: string): boolean {
  */
 export async function findCarriedKeys({
   referencedKeys,
-  repoFullName,
   prNumber,
+  prUrl,
   tracker,
 }: {
   referencedKeys: readonly string[];
-  repoFullName: string;
   prNumber: number;
+  /** The merged PR's URL: its host and repository say which records count. */
+  prUrl: string;
   tracker: Pick<TrackerClient, "getIssue">;
 }): Promise<CarriedKeys> {
-  const mergeRecord = new RegExp(
-    `(?:^|\\n)PR merged: https://github\\.com/${escapeRegExp(repoFullName)}/pull/(\\d+)(?!\\d)`,
-    "i",
-  );
+  const repoBaseUrl = prUrl.replace(/\/pull\/\d+$/, "");
   const settled = await Promise.allSettled(
     referencedKeys.map((key) => tracker.getIssue(key)),
   );
@@ -103,10 +100,11 @@ export async function findCarriedKeys({
       return;
     }
     const comments = read.value.comments;
-    const isCarried = comments.some((comment) => {
-      const match = mergeRecord.exec(comment.text);
-      return match !== null && Number(match[1]) !== prNumber;
-    });
+    const isCarried = comments.some((comment) =>
+      mergedPrNumberOf(comment.text, repoBaseUrl).some(
+        (number) => number !== prNumber,
+      ),
+    );
     if (isCarried) result.carried.push({ key, comments });
     else result.notCarried.push(key);
   });
@@ -153,13 +151,24 @@ export function renderBranchRecordComment({
       lines.push("", `Branch record on: ${list(recorded)}.`);
     }
     if (failed.length > 0) {
-      lines.push("", `Not recorded (tracker write failed): ${list(failed)}.`);
+      lines.push(
+        "",
+        `Not recorded (tracker write failed): ${list(failed)}. Redeliver the merge event to retry.`,
+      );
     }
   } else {
+    const wouldWrite = carried.filter((key) => !skippedExisting.includes(key));
     lines.push(
       "",
-      `Tracker writes are off (\`AUTOMATA_TRACKER_WRITES\`), so nothing was written. With them on, these tickets would get a branch record: ${list(carried)}.`,
+      `Tracker writes are off (\`AUTOMATA_TRACKER_WRITES\`), so nothing was written.${
+        wouldWrite.length > 0
+          ? ` With them on, these tickets would get a branch record: ${list(wouldWrite)}.`
+          : ""
+      }`,
     );
+    if (skippedExisting.length > 0) {
+      lines.push("", `Already recorded: ${list(skippedExisting)}.`);
+    }
   }
   if (notCarried.length > 0) {
     lines.push(
@@ -191,7 +200,10 @@ export interface BranchRecordResult {
   notCarried: string[];
   unreadable: string[];
   live: boolean;
+  /** Null when the PR comment was not posted: see `commentError`. */
   comment: MarkerCommentResult | null;
+  /** Why `comment` is null on a "processed" run; the tracker counts still hold. */
+  commentError: "failed" | "deadline_passed" | null;
 }
 
 function emptyResult(
@@ -208,6 +220,7 @@ function emptyResult(
     unreadable: [],
     live,
     comment: null,
+    commentError: null,
   };
 }
 
@@ -220,18 +233,19 @@ export interface RunBranchRecordsInput {
   mergeSha: string;
   live: boolean;
   tracker: Pick<TrackerClient, "getIssue" | "addComment">;
-  comments: BranchRecordCommentClient;
+  comments: AuditCommentClient;
   logger: Pick<MergeAuditLogger, "warn">;
 }
 
 async function execute(
   input: RunBranchRecordsInput,
+  deadlineAt: number,
 ): Promise<BranchRecordResult> {
   const { prNumber, prUrl, baseBranch, mergeSha, live, tracker } = input;
   const found = await findCarriedKeys({
     referencedKeys: input.referencedKeys,
-    repoFullName: input.repoFullName,
     prNumber,
+    prUrl,
     tracker,
   });
   if (found.carried.length === 0) {
@@ -242,23 +256,25 @@ async function execute(
     };
   }
 
-  const written: string[] = [];
+  // One pass, in carried order: every list below keeps that order.
   const skippedExisting: string[] = [];
+  const pending: string[] = [];
+  for (const { key, comments } of found.carried) {
+    if (comments.some((comment) => isBranchRecord(comment.text, prUrl))) {
+      skippedExisting.push(key);
+    } else {
+      pending.push(key);
+    }
+  }
+  const written: string[] = [];
   const failed: string[] = [];
   if (live) {
     const text = renderBranchRecord({ prUrl, baseBranch, mergeSha });
-    const pending = found.carried.filter(({ key, comments }) => {
-      if (comments.some((comment) => isBranchRecord(comment.text, prUrl))) {
-        skippedExisting.push(key);
-        return false;
-      }
-      return true;
-    });
     const writes = await Promise.allSettled(
-      pending.map(({ key }) => tracker.addComment(key, text)),
+      pending.map((key) => tracker.addComment(key, text)),
     );
     writes.forEach((write, index) => {
-      const key = pending[index]?.key;
+      const key = pending[index];
       if (key === undefined) return;
       if (write.status === "fulfilled") written.push(key);
       else failed.push(key);
@@ -266,24 +282,7 @@ async function execute(
   }
 
   const carried = found.carried.map(({ key }) => key);
-  const body = renderBranchRecordComment({
-    prNumber,
-    baseBranch,
-    mergeSha,
-    carried,
-    written,
-    skippedExisting,
-    failed,
-    notCarried: found.notCarried,
-    unreadable: found.unreadable,
-    live,
-  });
-  const comment = await input.comments.upsertMarkerComment(
-    mergeAuditMarker(prNumber),
-    body,
-    "replace-branch-record",
-  );
-  return {
+  const result: BranchRecordResult = {
     outcome: "processed",
     carried,
     written,
@@ -292,22 +291,64 @@ async function execute(
     notCarried: found.notCarried,
     unreadable: found.unreadable,
     live,
-    comment,
+    comment: null,
+    commentError: null,
   };
+  // The run may already have been reported as timed out (withTimeout does not
+  // cancel this function); a comment now would describe a run nobody awaits.
+  if (Date.now() >= deadlineAt) {
+    input.logger.warn("branch record comment skipped: deadline passed", {
+      prNumber,
+    });
+    return { ...result, commentError: "deadline_passed" };
+  }
+  try {
+    result.comment = await input.comments.upsertMarkerComment(
+      mergeAuditMarker(prNumber),
+      renderBranchRecordComment({
+        prNumber,
+        baseBranch,
+        mergeSha,
+        carried,
+        written,
+        skippedExisting,
+        failed,
+        notCarried: found.notCarried,
+        unreadable: found.unreadable,
+        live,
+      }),
+      "replace-branch-record",
+    );
+  } catch (error) {
+    input.logger.warn("branch record comment failed", {
+      prNumber,
+      reason: error instanceof Error ? error.name : "unknown",
+    });
+    result.commentError = "failed";
+  }
+  return result;
 }
 
 /**
  * S1 of #762: leaves a neutral branch record on each ticket a promotion PR
  * carries, then replaces the PR's no-ticket notice with a summary. Never
  * throws: a failure is logged (no PR text) and reported as outcome "error".
+ *
+ * Idempotent across SEQUENTIAL redeliveries (the second run lists the first
+ * run's records and skips them), not across concurrent ones: it is
+ * list-then-write with no lock, so two overlapping deliveries can both write.
  */
 export async function runBranchRecords(
   input: RunBranchRecordsInput,
 ): Promise<BranchRecordResult> {
   try {
-    return await withTimeout(execute(input), BRANCH_RECORD_DEADLINE_MS);
+    return await withTimeout(
+      execute(input, Date.now() + BRANCH_RECORD_DEADLINE_MS),
+      BRANCH_RECORD_DEADLINE_MS,
+    );
   } catch (error) {
     input.logger.warn("branch records failed", {
+      repoFullName: input.repoFullName,
       prNumber: input.prNumber,
       reason: error instanceof Error ? error.name : "unknown",
     });

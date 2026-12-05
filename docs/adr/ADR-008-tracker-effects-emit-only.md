@@ -174,15 +174,20 @@ any ticket the token can reach.
 
 ## Amendment 2026-11-23 (#762 S1): a second control-plane writer at intake
 
-A promotion PR that names two or more tickets and delivers none of them gets no agent run (#761).
-#762 S1 adds a second control-plane writer on that path: at intake, after the no-ticket notice, it
-leaves a neutral branch record comment on each ticket the promotion carries. The bounds:
+A merged PR that delivers no ticket and mentions one or more keys gets no agent run (#761).
+#762 S1 adds a second control-plane writer on that path: on the intake path, after the 2xx, it
+leaves a neutral branch record comment on each ticket the PR carries. The bounds:
 
 - It adds ticket comments only. It never moves a stage.
+- It also writes the PR marker comment (a GitHub write) with the replace-branch-record mode, which
+  replaces only the no-ticket notice or an earlier branch-record summary.
 - Its keys come from GitHub PR fields plus tracker reads (same-repo merge records), never from
-  agent output.
+  agent output. "Carried" is read from tracker comments, which people can also write: the same
+  trust model as the merge record.
 - It writes only with `AUTOMATA_TRACKER_WRITES=live`; otherwise it makes no tracker write.
 - It runs after the webhook reply (`deferWebhookWork`), so the delivery never waits on the tracker.
+- Idempotency key: one record per (ticket, PR URL). It holds across sequential redeliveries, not
+  concurrent ones.
 - The finish hook remains the single writer of audit verdicts and stage moves. I2 and I3 are
   unchanged for them.
 
