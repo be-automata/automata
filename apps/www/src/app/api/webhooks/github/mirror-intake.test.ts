@@ -800,6 +800,19 @@ describe("createMirrorTask (mirror-intake)", () => {
             branchResult({ failed: ["ACME-2"], written: ["ACME-1"] }),
           ],
           ["a comment error", branchResult({ commentError: "failed" })],
+          [
+            "unreadable keys with nothing carried",
+            branchResult({
+              outcome: "none_carried",
+              carried: [],
+              written: [],
+              unreadable: ["ACME-1", "ACME-2"],
+            }),
+          ],
+          [
+            "an unreadable key next to a carried one",
+            branchResult({ unreadable: ["ACME-2"] }),
+          ],
         ])(
           "throws on %s so the redelivery log carries the delivery id",
           async (_name, result) => {

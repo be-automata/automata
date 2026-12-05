@@ -179,7 +179,7 @@ export function renderBranchRecordComment({
   if (unreadable.length > 0) {
     lines.push(
       "",
-      `Could not be read from the tracker, so left untouched: ${list(unreadable)}.`,
+      `Could not be read from the tracker, so not checked yet (redelivering this webhook retries them): ${list(unreadable)}.`,
     );
   }
   return lines.join("\n");

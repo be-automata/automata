@@ -338,7 +338,7 @@ describe("renderBranchRecordComment", () => {
       "Mentioned but not merged through this repository, so left untouched: ACME-9.",
     );
     expect(body).toContain(
-      "Could not be read from the tracker, so left untouched: ACME-7.",
+      "Could not be read from the tracker, so not checked yet (redelivering this webhook retries them): ACME-7.",
     );
   });
 });

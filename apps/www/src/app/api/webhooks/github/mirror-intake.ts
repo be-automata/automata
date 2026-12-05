@@ -487,9 +487,12 @@ function scheduleBranchRecords({
         commentError: result.commentError,
       });
       // The throw lets deferWebhookWork's redeliver log carry the delivery id.
+      // An unreadable key counts: when every read failed the outcome is
+      // none_carried, and only this throw signals that a redelivery is due.
       if (
         result.outcome === "error" ||
         result.failed.length > 0 ||
+        result.unreadable.length > 0 ||
         result.commentError
       ) {
         throw new Error(`branch records incomplete: ${result.outcome}`);
