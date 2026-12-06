@@ -1,14 +1,17 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getOctokitForApp } from "@/lib/github";
+import { resolveBotLogin } from "@/server-lib/review/bot-login";
 
 import {
   createAuditCommentClient,
   runMergeAuditAtFinish,
 } from "./merge-audit-finish";
-import { resolveTrackerConfig } from "./tracker-config";
+import { resolveTrackerConfig, type TrackerConfig } from "./tracker-config";
 import {
+  BRANCH_RECORD_SUMMARY_PREFIX,
   isReplaceableAuditNotice,
+  renderNoTicketNotice,
   renderNoticeComment,
   renderProviderAuditNotice,
   renderUnusableAuditNotice,
@@ -295,5 +298,179 @@ describe("createAuditCommentClient — replace-notice (#441)", () => {
     ).toBe("kept_existing");
     expect(onAudit.rest.issues.updateComment).not.toHaveBeenCalled();
     expect(onAudit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("createAuditCommentClient — replace-branch-record (#762 S1)", () => {
+  // Card: protects=the branch-record comment replaces only the no-ticket
+  // notice or an older summary; fails_when=a full audit or a human comment is
+  // overwritten, or an identical body is re-posted; no_claim=the summary text.
+  const record = (summary: string) =>
+    renderNoticeComment(7, `${BRANCH_RECORD_SUMMARY_PREFIX} ${summary}`);
+  const noTicket = renderNoticeComment(
+    7,
+    renderNoTicketNotice({
+      referencedKeys: ["ACME-1", "ACME-2"],
+      projects: [],
+    }),
+  );
+  const run = (
+    existing: Array<{ id: number; login: string | null; body: string }>,
+    body: string,
+  ) => {
+    const octokit = fakeOctokit(existing);
+    return {
+      octokit,
+      result: client(octokit).upsertMarkerComment(
+        MARKER,
+        body,
+        "replace-branch-record",
+      ),
+    };
+  };
+
+  it("replaces a no-ticket notice", async () => {
+    const next = record("2 recorded");
+    const { octokit, result } = run(
+      [{ id: 2, login: BOT, body: noTicket }],
+      next,
+    );
+    expect(await result).toBe("updated");
+    expect(octokit.rest.issues.updateComment).toHaveBeenCalledWith(
+      expect.objectContaining({ comment_id: 2, body: next }),
+    );
+  });
+
+  it("replaces an older branch-record summary", async () => {
+    const { octokit, result } = run(
+      [{ id: 4, login: BOT, body: record("1 recorded") }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("updated");
+    expect(octokit.rest.issues.updateComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps an identical body without an update call", async () => {
+    const same = record("2 recorded");
+    const { octokit, result } = run([{ id: 5, login: BOT, body: same }], same);
+    expect(await result).toBe("kept_existing");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+    expect(octokit.rest.issues.createComment).not.toHaveBeenCalled();
+  });
+
+  it("keeps a full audit", async () => {
+    const audit = `${MARKER}\n## Post-merge ticket audit\n\n### ACME-1\nAC-1 met.`;
+    const { octokit, result } = run(
+      [{ id: 6, login: BOT, body: audit }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("kept_existing");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+  });
+
+  it("creates when there is no own comment", async () => {
+    const { octokit, result } = run([], record("2 recorded"));
+    expect(await result).toBe("created");
+    expect(octokit.rest.issues.createComment).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores a marker comment that is not the bot's", async () => {
+    const { octokit, result } = run(
+      [{ id: 7, login: "someone", body: noTicket }],
+      record("2 recorded"),
+    );
+    expect(await result).toBe("created");
+    expect(octokit.rest.issues.updateComment).not.toHaveBeenCalled();
+  });
+});
+
+describe("runBranchRecordsForMergedPr (#762 S1)", () => {
+  const PR_URL = "https://github.com/acme-inc/acme-core/pull/7";
+  const config = { writes: "live" } as unknown as TrackerConfig;
+
+  // The global test setup already loads merge-audit-finish with the real
+  // tracker client, so the module graph is reset to mock it for this suite.
+  const createTrackerClient = vi.fn();
+  let runBranchRecordsForMergedPr: typeof import("./merge-audit-finish").runBranchRecordsForMergedPr;
+  let getOctokit: typeof getOctokitForApp;
+
+  beforeEach(async () => {
+    vi.resetModules();
+    createTrackerClient.mockReset();
+    vi.doMock("./tracker-client", () => ({ createTrackerClient }));
+    ({ runBranchRecordsForMergedPr } = await import("./merge-audit-finish"));
+    ({ getOctokitForApp: getOctokit } = await import("@/lib/github"));
+    vi.mocked(getOctokit).mockClear();
+  });
+
+  afterEach(() => {
+    vi.doUnmock("./tracker-client");
+  });
+
+  function trackerWith(comments: Record<string, string[]>) {
+    const getIssue = vi.fn(async (key: string) => ({
+      key,
+      comments: (comments[key] ?? []).map((text, index) => ({
+        id: `c${index}`,
+        text,
+      })),
+    }));
+    const addComment = vi.fn(async () => {});
+    createTrackerClient.mockReturnValue({
+      getIssue,
+      addComment,
+    });
+    return { getIssue, addComment };
+  }
+
+  const run = () =>
+    runBranchRecordsForMergedPr({
+      repoFullName: "acme-inc/acme-core",
+      installationId: 99,
+      prNumber: 7,
+      prUrl: PR_URL,
+      baseBranch: "staging",
+      mergeSha: "0123456789abcdef0123456789abcdef01234567",
+      referencedKeys: ["ACME-1"],
+      config,
+      logger: { warn: vi.fn() },
+    });
+
+  it("never mints an octokit when no key is carried", async () => {
+    trackerWith({ "ACME-1": ["nothing here"] });
+    const result = await run();
+    expect(result.outcome).toBe("none_carried");
+    expect(getOctokit).not.toHaveBeenCalled();
+    expect(createTrackerClient).toHaveBeenCalledWith(config, {
+      timeoutMs: 4_000,
+    });
+  });
+
+  it("mints the octokit on the first PR comment write, with the installation id", async () => {
+    const { addComment } = trackerWith({
+      "ACME-1": ["PR merged: https://github.com/acme-inc/acme-core/pull/3"],
+    });
+    const octokit = fakeOctokit([
+      {
+        id: 5,
+        login: resolveBotLogin(),
+        body: renderNoticeComment(
+          7,
+          renderNoTicketNotice({ referencedKeys: ["ACME-1"], projects: [] }),
+        ),
+      },
+    ]);
+    vi.mocked(getOctokit).mockResolvedValue(
+      octokit as unknown as Awaited<ReturnType<typeof getOctokitForApp>>,
+    );
+    const result = await run();
+    expect(addComment).toHaveBeenCalledTimes(1);
+    expect(getOctokit).toHaveBeenCalledTimes(1);
+    expect(getOctokit).toHaveBeenCalledWith({
+      owner: "acme-inc",
+      repo: "acme-core",
+      installationId: 99,
+    });
+    expect(result.outcome).toBe("processed");
   });
 });

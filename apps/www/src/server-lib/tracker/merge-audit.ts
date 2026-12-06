@@ -308,7 +308,7 @@ const VERDICT_CELL: Record<CriterionVerdict, string> = {
 const NON_BREAKING_HYPHEN = String.fromCharCode(0x2011);
 
 /** First line of the record left on a ticket — see `isMergeRecord`. */
-const MERGE_RECORD_PREFIX = "PR merged: ";
+export const MERGE_RECORD_PREFIX = "PR merged: ";
 /** Phrase shared by both notices left on a dependant — see `isBlockerNotice`. */
 const BLOCKER_NOTICE_PHRASE = "merged via ";
 
@@ -362,8 +362,8 @@ function tableCell(text: string, maxLength: number): string {
 }
 
 /** Tracker- or agent-supplied text shown as inline code. */
-export function inlineCode(text: string): string {
-  return `\`${sanitizeInline(text, 40).replace(/`/g, "'")}\``;
+export function inlineCode(text: string, maxLength = 40): string {
+  return `\`${sanitizeInline(text, maxLength).replace(/`/g, "'")}\``;
 }
 
 function followUpSuffix(followUp: string | undefined): string {
@@ -555,6 +555,23 @@ export function renderNoticeComment(prNumber: number, notice: string): string {
 }
 
 /**
+ * The leading sentences of the three no-ticket notices. `renderNoTicketNotice`
+ * and `isNoTicketNotice` both build from these, so a copy edit cannot make the
+ * recogniser stop matching what the renderer writes. A pair is the text around
+ * the key list.
+ */
+const NO_TICKET_NONE_SENTENCE =
+  "No ticket reference was found in this PR's title, description or branch name.";
+const NO_TICKET_ONE_KEY_SENTENCE = [
+  "This PR mentions ",
+  " but names none as the ticket it delivers.",
+] as const;
+const NO_TICKET_MANY_KEYS_SENTENCE = [
+  "This PR mentions ",
+  " and delivers none of them, so there is nothing to audit here.",
+] as const;
+
+/**
  * The notice for a merged PR that delivers no ticket (#761). Shared by the
  * post-merge finish and any caller that must word the same outcome. The
  * one-key branch is unreachable from extractTicketKeys today (with no
@@ -568,12 +585,12 @@ export function renderNoTicketNotice({
   projects: readonly string[];
 }): string {
   if (referencedKeys.length === 0) {
-    return `No ticket reference was found in this PR's title, description or branch name. If a ticket exists, reference it (e.g. \`${projects[0] ?? "PROJ"}-123\`) so future merges are audited against it.`;
+    return `${NO_TICKET_NONE_SENTENCE} If a ticket exists, reference it (e.g. \`${projects[0] ?? "PROJ"}-123\`) so future merges are audited against it.`;
   }
   if (referencedKeys.length === 1) {
-    return `This PR mentions ${referencedKeys[0]} but names none as the ticket it delivers. Put the ticket key in the title or branch name, or use a closing keyword (\`Closes ${referencedKeys[0]}\`), so the merge is audited against it.`;
+    return `${NO_TICKET_ONE_KEY_SENTENCE[0]}${referencedKeys[0]}${NO_TICKET_ONE_KEY_SENTENCE[1]} Put the ticket key in the title or branch name, or use a closing keyword (\`Closes ${referencedKeys[0]}\`), so the merge is audited against it.`;
   }
-  return `This PR mentions ${referencedKeys.join(", ")} and delivers none of them, so there is nothing to audit here. Each ticket is audited by the PR that delivers it. If this PR delivers one of them, name it in the title or branch, or use \`Closes <KEY>\`.`;
+  return `${NO_TICKET_MANY_KEYS_SENTENCE[0]}${referencedKeys.join(", ")}${NO_TICKET_MANY_KEYS_SENTENCE[1]} Each ticket is audited by the PR that delivers it. If this PR delivers one of them, name it in the title or branch, or use \`Closes <KEY>\`.`;
 }
 
 /** The generic notice for a run whose output held no usable audit. */
@@ -607,17 +624,65 @@ const REPLACEABLE_NOTICE_LINE =
   /^The audit run for .+ (?:did not produce a usable result, so no ticket was changed\.|could not run\. )/;
 
 /**
+ * The notice line (fourth) of a marker comment shaped header, blank line,
+ * notice, and the number of lines in all; null when the body is not that
+ * shape. Splits once, for every recogniser below.
+ */
+function noticeLineOf(body: string): { line: string; count: number } | null {
+  const lines = body.split("\n");
+  const line = lines[3];
+  if (
+    lines.length < 4 ||
+    line === undefined ||
+    lines[1] !== "## Post-merge ticket audit" ||
+    lines[2] !== ""
+  ) {
+    return null;
+  }
+  return { line, count: lines.length };
+}
+
+/**
  * True when a marker comment is one of the two run-failure notices above —
  * header, blank line, one notice line — and never an audit: only such a
  * comment may be corrected in place by a later provider notice (#441).
  */
 export function isReplaceableAuditNotice(body: string): boolean {
-  const lines = body.split("\n");
+  const notice = noticeLineOf(body);
   return (
-    lines.length === 4 &&
-    lines[1] === "## Post-merge ticket audit" &&
-    lines[2] === "" &&
-    REPLACEABLE_NOTICE_LINE.test(lines[3] ?? "")
+    notice !== null &&
+    notice.count === 4 &&
+    REPLACEABLE_NOTICE_LINE.test(notice.line)
+  );
+}
+
+const NO_TICKET_NOTICE_LINE = new RegExp(
+  `^(?:${escapeRegExp(NO_TICKET_NONE_SENTENCE)} |${escapeRegExp(NO_TICKET_ONE_KEY_SENTENCE[0])}.+${escapeRegExp(NO_TICKET_ONE_KEY_SENTENCE[1])} |${escapeRegExp(NO_TICKET_MANY_KEYS_SENTENCE[0])}.+${escapeRegExp(NO_TICKET_MANY_KEYS_SENTENCE[1])} )`,
+);
+
+/** First words of the notice line a branch-record comment (#762 S1) opens with. */
+export const BRANCH_RECORD_SUMMARY_PREFIX = "Branch record summary:";
+
+/**
+ * True when a marker comment is the no-ticket notice (#761): header, blank
+ * line, one of the three `renderNoTicketNotice` variants.
+ */
+export function isNoTicketNotice(body: string): boolean {
+  const notice = noticeLineOf(body);
+  return (
+    notice !== null &&
+    notice.count === 4 &&
+    NO_TICKET_NOTICE_LINE.test(notice.line)
+  );
+}
+
+/**
+ * True when a marker comment opens with the branch-record summary line
+ * (#762 S1). The body may continue past the fourth line.
+ */
+export function hasBranchRecordSummary(body: string): boolean {
+  return (
+    noticeLineOf(body)?.line.startsWith(BRANCH_RECORD_SUMMARY_PREFIX) ?? false
   );
 }
 
@@ -632,6 +697,24 @@ export function isMergeRecord(commentText: string, prUrl: string): boolean {
   return new RegExp(
     `(?:^|\\n)${escapeRegExp(MERGE_RECORD_PREFIX + prUrl)}(?!\\d)`,
   ).test(commentText);
+}
+
+/**
+ * The numbers of every PR a ticket comment records as merged through the
+ * repository at `repoBaseUrl` (`https://<host>/<owner>/<repo>`). Same shape as
+ * `isMergeRecord`: the bot's own first line, owner and repo matched
+ * case-insensitively, `(?!\d)` so `/pull/4` never reads inside `/pull/41`.
+ * The host is whatever the PR URL carried, so GitHub Enterprise works.
+ */
+export function mergedPrNumberOf(
+  commentText: string,
+  repoBaseUrl: string,
+): number[] {
+  const record = new RegExp(
+    `(?:^|\\n)${escapeRegExp(MERGE_RECORD_PREFIX + repoBaseUrl)}/pull/(\\d+)(?!\\d)`,
+    "gi",
+  );
+  return [...commentText.matchAll(record)].map((match) => Number(match[1]));
 }
 
 /** The same test for either notice left on a ticket that depended on the merge. */

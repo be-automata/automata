@@ -27,7 +27,10 @@ import {
   renderNoticeComment,
 } from "@/server-lib/tracker/merge-audit";
 import type { MarkerCommentResult } from "@/server-lib/tracker/execute-merge-audit";
-import { createAuditCommentClient } from "@/server-lib/tracker/merge-audit-finish";
+import {
+  createAuditCommentClient,
+  runBranchRecordsForMergedPr,
+} from "@/server-lib/tracker/merge-audit-finish";
 import { createTrackerClient } from "@/server-lib/tracker/tracker-client";
 import {
   resolveTrackerConfig,
@@ -41,6 +44,7 @@ import {
 } from "@/server-lib/tracker/tracker-context";
 import { errorStatus } from "@/server-lib/task/github-errors";
 import { describeTrackerError } from "@/server-lib/tracker/tracker-types";
+import { deferWebhookWork } from "./defer-webhook-work";
 import { WebhookSkip } from "./webhook-skip";
 
 /**
@@ -154,7 +158,8 @@ type MergedPrSkillResult =
   // The PR delivers no ticket: the notice is on the PR, no thread is needed (#761).
   | {
       kind: "no_ticket";
-      referencedCount: number;
+      referencedKeys: string[];
+      config: TrackerConfig;
       notice: MarkerCommentResult;
     };
 
@@ -218,8 +223,19 @@ async function buildMergedPrSkillMessage({
       return {
         kind: "no_ticket",
         notice,
-        referencedCount: decision.extraction.referencedKeys.length,
+        referencedKeys: [...decision.extraction.referencedKeys],
+        config: decision.config,
       };
+    }
+    // The notice was not posted, so the run falls back to a thread and the
+    // finish posts it; branch records (#762 S1) hang off the posted notice.
+    if (decision.extraction.referencedKeys.length >= 1) {
+      console.log("[mirror-intake] branch records skipped: notice not posted", {
+        repoFullName,
+        prNumber: intent.prNumber,
+        skipped: "branch_records",
+        referencedCount: decision.extraction.referencedKeys.length,
+      });
     }
   }
 
@@ -410,16 +426,94 @@ async function buildTrackerBlockSafely({
   return trackerContextNotice("Tracker unavailable.");
 }
 
+/**
+ * #762 S1: after the no-ticket notice, leave a branch record on each carried
+ * ticket. Runs after the webhook reply; the clients are built inside the work.
+ */
+function scheduleBranchRecords({
+  repoFullName,
+  installationId,
+  deliveryId,
+  intent,
+  config,
+  referencedKeys,
+}: {
+  repoFullName: string;
+  installationId: number | undefined;
+  deliveryId: string | undefined;
+  intent: MergedPrIntent;
+  config: TrackerConfig;
+  referencedKeys: readonly string[];
+}): void {
+  const { mergeCommitSha, htmlUrl, baseBranch, prNumber, mergedAt } = intent;
+  if (!mergeCommitSha || !htmlUrl || !baseBranch) {
+    let reason = "no_base_branch";
+    if (!mergeCommitSha) reason = "no_merge_sha";
+    else if (!htmlUrl) reason = "no_pr_url";
+    console.log("[mirror-intake] branch records skipped", {
+      repoFullName,
+      prNumber,
+      skipped: "branch_records",
+      reason,
+    });
+    return;
+  }
+  deferWebhookWork({
+    deliveryId,
+    eventName: "pull_request.closed",
+    label: "branch records",
+    work: async () => {
+      const result = await runBranchRecordsForMergedPr({
+        repoFullName,
+        installationId,
+        prNumber,
+        prUrl: htmlUrl,
+        baseBranch,
+        mergeSha: mergeCommitSha,
+        mergedAt,
+        referencedKeys,
+        config,
+      });
+      console.log("[mirror-intake] branch records done", {
+        repoFullName,
+        prNumber,
+        outcome: result.outcome,
+        carried: result.carried.length,
+        written: result.written.length,
+        skippedExisting: result.skippedExisting.length,
+        failed: result.failed.length,
+        notCarried: result.notCarried.length,
+        unreadable: result.unreadable.length,
+        commentError: result.commentError,
+      });
+      // The throw lets deferWebhookWork's redeliver log carry the delivery id.
+      // An unreadable key counts: when every read failed the outcome is
+      // none_carried, and only this throw signals that a redelivery is due.
+      if (
+        result.outcome === "error" ||
+        result.failed.length > 0 ||
+        result.unreadable.length > 0 ||
+        result.commentError
+      ) {
+        throw new Error(`branch records incomplete: ${result.outcome}`);
+      }
+    },
+  });
+}
+
 export async function createMirrorTask({
   repoFullName,
   installationId,
   accountLogin,
   intent,
+  deliveryId,
 }: {
   repoFullName: string;
   installationId: number | string | null | undefined;
   accountLogin?: string | null;
   intent: MirrorIntent;
+  /** The webhook delivery id, for the deferred work's log line. */
+  deliveryId?: string;
 }): Promise<void> {
   // A repo-level webhook delivery carries no installation, so a repo wired that
   // way could never reach this lane. Resolve it from the App for a merged PR
@@ -493,10 +587,23 @@ export async function createMirrorTask({
         repoFullName,
         prNumber: githubPRNumber,
         outcome: "no_ticket",
-        referencedCount: skillMessage.referencedCount,
+        referencedCount: skillMessage.referencedKeys.length,
         notice: skillMessage.notice,
       },
     );
+    if (
+      intent.kind === "pr-merged" &&
+      skillMessage.referencedKeys.length >= 1
+    ) {
+      scheduleBranchRecords({
+        repoFullName,
+        installationId: appInstallationId,
+        deliveryId,
+        intent,
+        config: skillMessage.config,
+        referencedKeys: skillMessage.referencedKeys,
+      });
+    }
     return;
   }
   if (viaRepoLookup && !skillMessage) {

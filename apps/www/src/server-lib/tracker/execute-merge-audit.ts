@@ -81,9 +81,17 @@ export interface MergedPullRequest {
  * `create-only`    — create it, but leave an existing one untouched;
  * `replace-notice` — create it, or update an existing one only when it is the
  *                    generic "no usable result" notice (`isReplaceableAuditNotice`),
- *                    never an audit an earlier turn posted (#441).
+ *                    never an audit an earlier turn posted (#441);
+ * `replace-branch-record` — create it, or update an existing one only when it
+ *                    is the no-ticket notice or an earlier branch-record
+ *                    summary and the body differs (#762 S1); an identical body
+ *                    or any other comment is kept untouched.
  */
-export type MarkerCommentMode = "replace" | "create-only" | "replace-notice";
+export type MarkerCommentMode =
+  | "replace"
+  | "create-only"
+  | "replace-notice"
+  | "replace-branch-record";
 
 export type MarkerCommentResult = "created" | "updated" | "kept_existing";
 

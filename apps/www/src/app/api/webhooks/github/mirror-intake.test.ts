@@ -1,29 +1,44 @@
-import { describe, it, vi, beforeEach, afterEach, expect } from "vitest";
-import { createMirrorTask } from "./mirror-intake";
-import { findWebhookSkip } from "./webhook-skip";
-import { newThreadInternal } from "@/server-lib/new-thread-internal";
-import { db } from "@/lib/db";
-import { createTestUser } from "@terragon/shared/model/test-helpers";
-import {
-  createOrganization,
-  addOrganizationMember,
-} from "@terragon/shared/model/organizations";
-import {
-  bindGithubInstallationToOrg,
-  bindRepoToOrg,
-} from "@terragon/shared/model/github-installation";
-import { createRepoSkillVersion } from "@terragon/shared/model/repo-skills";
 import { nanoid } from "nanoid";
-import { resolveTrackerConfig } from "@/server-lib/tracker/tracker-config";
-import { getRepoInstallationId } from "@terragon/shared/github-app";
+import { describe, it, vi, beforeEach, afterEach, expect } from "vitest";
+
+import { db } from "@/lib/db";
 import { getOctokitForApp } from "@/lib/github";
-import { resolveReviewSkill } from "@/server-lib/review/resolve-review-skill";
+import { newThreadInternal } from "@/server-lib/new-thread-internal";
 import { resolveBotLogin } from "@/server-lib/review/bot-login";
+import { resolveReviewSkill } from "@/server-lib/review/resolve-review-skill";
 import {
   mergeAuditMarker,
   renderNoticeComment,
   renderNoTicketNotice,
 } from "@/server-lib/tracker/merge-audit";
+import { runBranchRecordsForMergedPr } from "@/server-lib/tracker/merge-audit-finish";
+import { resolveTrackerConfig } from "@/server-lib/tracker/tracker-config";
+import { getRepoInstallationId } from "@terragon/shared/github-app";
+import {
+  bindGithubInstallationToOrg,
+  bindRepoToOrg,
+} from "@terragon/shared/model/github-installation";
+import {
+  createOrganization,
+  addOrganizationMember,
+} from "@terragon/shared/model/organizations";
+import { createRepoSkillVersion } from "@terragon/shared/model/repo-skills";
+import { createTestUser } from "@terragon/shared/model/test-helpers";
+
+import { deferWebhookWork } from "./defer-webhook-work";
+import { createMirrorTask } from "./mirror-intake";
+import { findWebhookSkip } from "./webhook-skip";
+
+// #762 S1: the deferral is a spy; a test runs the captured work itself.
+vi.mock("./defer-webhook-work", () => ({ deferWebhookWork: vi.fn() }));
+// The notice still uses the real comment client; only the branch-record
+// entry point is a spy.
+vi.mock("@/server-lib/tracker/merge-audit-finish", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/server-lib/tracker/merge-audit-finish")
+  >()),
+  runBranchRecordsForMergedPr: vi.fn(),
+}));
 
 vi.mock("@/server-lib/new-thread-internal", () => ({
   newThreadInternal: vi
@@ -635,6 +650,301 @@ describe("createMirrorTask (mirror-intake)", () => {
 
       expect(newThreadInternal).not.toHaveBeenCalled();
       expect(resolveReviewSkill).not.toHaveBeenCalled();
+    });
+
+    describe("#762 S1: branch records after the 2xx", () => {
+      function promotionWithMerge(
+        overrides: { body?: string; mergeCommitSha?: string | null } = {},
+      ) {
+        return {
+          ...promotion({ body: overrides.body }),
+          htmlUrl: "https://github.com/acme-inc/core/pull/31",
+          mergeCommitSha:
+            "mergeCommitSha" in overrides ? overrides.mergeCommitSha : "abc123",
+        };
+      }
+
+      type BranchResult = Awaited<
+        ReturnType<typeof runBranchRecordsForMergedPr>
+      >;
+      function branchResult(
+        overrides: Partial<BranchResult> = {},
+      ): BranchResult {
+        return {
+          outcome: "processed",
+          carried: ["ACME-1", "ACME-2"],
+          written: ["ACME-1", "ACME-2"],
+          skippedExisting: [],
+          failed: [],
+          notCarried: [],
+          unreadable: [],
+          live: true,
+          comment: null,
+          commentError: null,
+          ...overrides,
+        };
+      }
+
+      beforeEach(() => {
+        vi.mocked(runBranchRecordsForMergedPr).mockResolvedValue(
+          branchResult(),
+        );
+      });
+
+      function stubWrites(writes: "live" | "off") {
+        vi.mocked(resolveTrackerConfig).mockResolvedValue({
+          kind: "youtrack",
+          baseUrl: "https://tracker.example.com",
+          token: "t",
+          projects: ["ACME"],
+          writes,
+        });
+      }
+
+      it("AC-5: defers the work after the notice; nothing runs before the reply", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        fakeOctokit();
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge(),
+          deliveryId: "delivery-1",
+        });
+
+        expect(newThreadInternal).not.toHaveBeenCalled();
+        expect(deferWebhookWork).toHaveBeenCalledTimes(1);
+        const deferred = vi.mocked(deferWebhookWork).mock.calls[0]![0];
+        expect(deferred).toMatchObject({
+          deliveryId: "delivery-1",
+          eventName: "pull_request.closed",
+          label: "branch records",
+        });
+        expect(runBranchRecordsForMergedPr).not.toHaveBeenCalled();
+
+        await deferred.work();
+
+        expect(runBranchRecordsForMergedPr).toHaveBeenCalledTimes(1);
+        expect(
+          vi.mocked(runBranchRecordsForMergedPr).mock.calls[0]![0],
+        ).toMatchObject({
+          referencedKeys: ["ACME-1", "ACME-2"],
+          repoFullName: repo,
+          installationId: instId,
+          prNumber: 31,
+          prUrl: "https://github.com/acme-inc/core/pull/31",
+          baseBranch: "staging",
+          mergeSha: "abc123",
+          config: expect.objectContaining({ writes: "live" }),
+        });
+      });
+
+      it("writes off: the config handed to the work says off", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("off");
+        fakeOctokit();
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge(),
+          deliveryId: "delivery-2",
+        });
+        await vi.mocked(deferWebhookWork).mock.calls[0]![0].work();
+
+        expect(
+          vi.mocked(runBranchRecordsForMergedPr).mock.calls[0]![0].config,
+        ).toMatchObject({ writes: "off" });
+      });
+
+      describe("the deferred work's verdict", () => {
+        async function capturedWork() {
+          const { repo, instId } = await seedLane();
+          stubWrites("live");
+          fakeOctokit();
+          await createMirrorTask({
+            repoFullName: repo,
+            installationId: instId,
+            intent: promotionWithMerge(),
+            deliveryId: "delivery-w",
+          });
+          return vi.mocked(deferWebhookWork).mock.calls[0]![0].work;
+        }
+
+        it.each([
+          ["processed, clean", branchResult()],
+          [
+            "none_carried",
+            branchResult({ outcome: "none_carried", carried: [], written: [] }),
+          ],
+        ])("resolves on %s", async (_name, result) => {
+          const work = await capturedWork();
+          vi.mocked(runBranchRecordsForMergedPr).mockResolvedValue(result);
+          const log = vi.spyOn(console, "log").mockImplementation(() => {});
+          try {
+            await expect(work()).resolves.toBeUndefined();
+            expect(log).toHaveBeenCalledWith(
+              "[mirror-intake] branch records done",
+              expect.objectContaining({ outcome: result.outcome }),
+            );
+          } finally {
+            log.mockRestore();
+          }
+        });
+
+        it.each([
+          ["outcome error", branchResult({ outcome: "error" })],
+          [
+            "failed keys",
+            branchResult({ failed: ["ACME-2"], written: ["ACME-1"] }),
+          ],
+          ["a comment error", branchResult({ commentError: "failed" })],
+          [
+            "unreadable keys with nothing carried",
+            branchResult({
+              outcome: "none_carried",
+              carried: [],
+              written: [],
+              unreadable: ["ACME-1", "ACME-2"],
+            }),
+          ],
+          [
+            "an unreadable key next to a carried one",
+            branchResult({ unreadable: ["ACME-2"] }),
+          ],
+        ])(
+          "throws on %s so the redelivery log carries the delivery id",
+          async (_name, result) => {
+            const work = await capturedWork();
+            vi.mocked(runBranchRecordsForMergedPr).mockResolvedValue(result);
+            const log = vi.spyOn(console, "log").mockImplementation(() => {});
+            try {
+              await expect(work()).rejects.toThrow(/branch records incomplete/);
+            } finally {
+              log.mockRestore();
+            }
+          },
+        );
+      });
+
+      it("a redelivery (existing bot comment) still defers", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        const { createComment } = fakeOctokit([
+          {
+            id: 1,
+            body: `${mergeAuditMarker(31)}\nearlier notice`,
+            user: { login: resolveBotLogin() },
+          },
+        ]);
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge(),
+          deliveryId: "delivery-3",
+        });
+
+        expect(createComment).not.toHaveBeenCalled();
+        expect(deferWebhookWork).toHaveBeenCalledTimes(1);
+      });
+
+      it("no merge commit sha: no deferral, one skip line", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        fakeOctokit();
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        try {
+          await createMirrorTask({
+            repoFullName: repo,
+            installationId: instId,
+            intent: promotionWithMerge({ mergeCommitSha: null }),
+          });
+          expect(deferWebhookWork).not.toHaveBeenCalled();
+          expect(log).toHaveBeenCalledWith(
+            "[mirror-intake] branch records skipped",
+            {
+              repoFullName: repo,
+              prNumber: 31,
+              skipped: "branch_records",
+              reason: "no_merge_sha",
+            },
+          );
+        } finally {
+          log.mockRestore();
+        }
+      });
+
+      it("shadow installation: no deferral", async () => {
+        const { repo, instId } = await seedLane("shadow");
+        stubWrites("live");
+        fakeOctokit();
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge(),
+        });
+
+        expect(deferWebhookWork).not.toHaveBeenCalled();
+      });
+
+      it("a PR that delivers a ticket: no deferral", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        fakeOctokit();
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge({ body: "Closes ACME-1 and ACME-2." }),
+        });
+
+        expect(newThreadInternal).toHaveBeenCalledTimes(1);
+        expect(deferWebhookWork).not.toHaveBeenCalled();
+      });
+
+      it("zero referenced keys: no deferral", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        fakeOctokit();
+
+        await createMirrorTask({
+          repoFullName: repo,
+          installationId: instId,
+          intent: promotionWithMerge({ body: "Routine promotion." }),
+        });
+
+        expect(deferWebhookWork).not.toHaveBeenCalled();
+      });
+
+      it("the notice was not posted with two keys: thread fallback, one skip line", async () => {
+        const { repo, instId } = await seedLane();
+        stubWrites("live");
+        vi.mocked(getOctokitForApp).mockRejectedValue(new Error("down"));
+        const log = vi.spyOn(console, "log").mockImplementation(() => {});
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        try {
+          await createMirrorTask({
+            repoFullName: repo,
+            installationId: instId,
+            intent: promotionWithMerge(),
+          });
+          expect(newThreadInternal).toHaveBeenCalledTimes(1);
+          expect(deferWebhookWork).not.toHaveBeenCalled();
+          expect(log).toHaveBeenCalledWith(
+            "[mirror-intake] branch records skipped: notice not posted",
+            expect.objectContaining({
+              skipped: "branch_records",
+              referencedCount: 2,
+            }),
+          );
+        } finally {
+          log.mockRestore();
+          warn.mockRestore();
+        }
+      });
     });
 
     describe("AC-4: fail open, no Octokit call", () => {

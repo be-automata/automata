@@ -1,16 +1,24 @@
 import type { DB } from "@terragon/shared/db";
 
 import { getOctokitForApp, parseRepoFullName } from "@/lib/github";
+import { resolveBotLogin } from "@/server-lib/review/bot-login";
+
+import { type BranchRecordResult, runBranchRecords } from "./branch-record";
 
 import {
   type AuditCommentClient,
   executeMergeAudit,
+  type MergeAuditLogger,
   type MergeAuditOutcome,
 } from "./execute-merge-audit";
 import { createTrackerClient } from "./tracker-client";
 import { resolveTrackerConfig, type TrackerConfig } from "./tracker-config";
 import { describeTrackerError } from "./tracker-types";
-import { isReplaceableAuditNotice } from "./merge-audit";
+import {
+  hasBranchRecordSummary,
+  isNoTicketNotice,
+  isReplaceableAuditNotice,
+} from "./merge-audit";
 import type { ProviderUnavailable } from "@/agent/msg/classify-provider-result";
 
 /**
@@ -84,6 +92,13 @@ export function createAuditCommentClient({
         !isReplaceableAuditNotice(own.body ?? "")
       ) {
         return "kept_existing";
+      }
+      if (mode === "replace-branch-record") {
+        const ownBody = own.body ?? "";
+        if (ownBody === body) return "kept_existing";
+        if (!isNoTicketNotice(ownBody) && !hasBranchRecordSummary(ownBody)) {
+          return "kept_existing";
+        }
       }
       await octokit.rest.issues.updateComment({
         owner,
@@ -175,6 +190,102 @@ export async function runMergeAuditAtFinish({
     logger: {
       info: (message, meta) => console.log(`[merge-audit] ${message}`, meta),
       warn: (message, meta) => console.warn(`[merge-audit] ${message}`, meta),
+    },
+  });
+}
+
+/**
+ * The audit comment client for a PR, with the App octokit minted when this is
+ * called (an installation-token round trip) and the bot login taken from the
+ * environment.
+ */
+export async function createMergeAuditCommentClientForApp({
+  owner,
+  repo,
+  installationId,
+  prNumber,
+  mergedAt,
+}: {
+  owner: string;
+  repo: string;
+  installationId?: number;
+  prNumber: number;
+  mergedAt?: string | null;
+}): Promise<AuditCommentClient> {
+  const octokit = await getOctokitForApp({
+    owner,
+    repo,
+    ...(installationId === undefined ? {} : { installationId }),
+  });
+  return createAuditCommentClient({
+    octokit,
+    owner,
+    repo,
+    prNumber,
+    botLogin: resolveBotLogin(),
+    since: mergedAt ?? undefined,
+  });
+}
+
+const BRANCH_RECORD_TRACKER_TIMEOUT_MS = 4_000;
+
+/**
+ * #762 S1 glue for a merged promotion PR: binds `runBranchRecords` to the
+ * repo's tracker and to the App octokit. The octokit is minted lazily, on the
+ * first PR-comment write, so the mint runs inside `runBranchRecords`' deadline
+ * and never happens when no key is carried. Never throws (see
+ * `runBranchRecords`).
+ */
+export async function runBranchRecordsForMergedPr({
+  repoFullName,
+  installationId,
+  prNumber,
+  prUrl,
+  baseBranch,
+  mergeSha,
+  mergedAt,
+  referencedKeys,
+  config,
+  logger,
+}: {
+  repoFullName: string;
+  installationId?: number;
+  prNumber: number;
+  prUrl: string;
+  baseBranch: string;
+  mergeSha: string;
+  mergedAt?: string | null;
+  referencedKeys: readonly string[];
+  config: TrackerConfig;
+  logger?: Pick<MergeAuditLogger, "warn">;
+}): Promise<BranchRecordResult> {
+  const [owner, repo] = parseRepoFullName(repoFullName);
+  const comments: AuditCommentClient = {
+    async upsertMarkerComment(marker, body, mode) {
+      const client = await createMergeAuditCommentClientForApp({
+        owner,
+        repo,
+        installationId,
+        prNumber,
+        mergedAt,
+      });
+      return await client.upsertMarkerComment(marker, body, mode);
+    },
+  };
+  return await runBranchRecords({
+    referencedKeys,
+    repoFullName,
+    prNumber,
+    prUrl,
+    baseBranch,
+    mergeSha,
+    live: config.writes === "live",
+    tracker: createTrackerClient(config, {
+      timeoutMs: BRANCH_RECORD_TRACKER_TIMEOUT_MS,
+    }),
+    comments,
+    logger: logger ?? {
+      warn: (message, meta) => console.warn(`[branch-record] ${message}`, meta),
     },
   });
 }

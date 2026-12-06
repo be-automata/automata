@@ -1120,6 +1120,7 @@ async function handleIssueAutomation(
 // pull_request.review_requested + pull_request.closed(merged=true)
 export async function handlePullRequestMirror(
   event: PullRequestEvent,
+  deliveryId?: string,
 ): Promise<void> {
   const repoFullName = event.repository.full_name;
   const installationId = installationIdOf(event);
@@ -1144,6 +1145,7 @@ export async function handlePullRequestMirror(
       repoFullName,
       installationId,
       accountLogin,
+      deliveryId,
       intent: {
         kind: "pr-merged",
         prNumber: pr.number,
