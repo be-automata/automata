@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import React from "react";
+
+import { LEGAL_ENTITY } from "@/lib/legal-entity";
 
 export default function Footer() {
   return (
@@ -22,17 +25,16 @@ export default function Footer() {
           >
             Terms of Service
           </Link>
-          <Link
-            href="https://twitter.com/terragonlabs"
-            target="_blank"
-            rel="noopener noreferrer"
+          <a
+            href={`mailto:${LEGAL_ENTITY.supportEmail}`}
             className="hover:text-foreground transition-colors"
           >
-            Twitter
-          </Link>
+            Support
+          </a>
         </div>
         <div className="text-center text-sm text-muted-foreground">
-          © {new Date().getFullYear()} Terragon Labs Inc. All rights reserved.
+          © {new Date().getFullYear()} {LEGAL_ENTITY.name}. All rights
+          reserved.
         </div>
       </div>
     </footer>

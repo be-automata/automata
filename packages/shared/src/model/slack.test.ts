@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createTestUser } from "./test-helpers";
 import { env } from "@terragon/env/pkg-shared";
@@ -15,6 +16,8 @@ import {
   upsertSlackInstallation,
   upsertSlackSettings,
   SlackWorkspaceBoundElsewhereError,
+  purgeSlackWorkspace,
+  deleteSlackAccountsBySlackUserIds,
 } from "./slack";
 import { createOrganization } from "./organizations";
 import { nanoid } from "nanoid/non-secure";
@@ -734,6 +737,191 @@ describe("slack", () => {
 
       expect(settings?.defaultRepoFullName).toBeNull();
       expect(settings?.defaultModel).toBe("opus");
+    });
+  });
+
+  // ADR-015: the only code that deletes Slack rows on Slack's say-so.
+  describe("workspace purge", () => {
+    async function seed(team: string, userId: string, slackUser: string) {
+      await db.insert(schema.slackAccount).values({
+        userId,
+        teamId: team,
+        slackUserId: slackUser,
+        slackTeamName: "Test Team",
+        slackTeamDomain: "test-team",
+        accessTokenEncrypted: "encrypted-token",
+      });
+      await db.insert(schema.slackSettings).values({
+        userId,
+        teamId: team,
+        defaultRepoFullName: "test/repo",
+      });
+    }
+
+    async function install(team: string) {
+      await db.insert(schema.slackInstallation).values({
+        teamId: team,
+        teamName: "Test Team",
+        botUserId: "B123",
+        botAccessTokenEncrypted: "encrypted-xoxb-123",
+        scope: "chat:write",
+        appId: "A123",
+      });
+    }
+
+    beforeEach(async () => {
+      await seed(teamId, user.id, slackUserId);
+      await seed(otherTeamId, otherUser.id, otherSlackUserId);
+      await install(teamId);
+      await install(otherTeamId);
+    });
+
+    it("purgeSlackWorkspace deletes the installation, accounts and settings of one workspace", async () => {
+      const result = await purgeSlackWorkspace({ db, teamId });
+      expect(result).toEqual({ accounts: 1, settings: 1, userIds: [user.id] });
+
+      expect(await getSlackInstallationForTeam({ db, teamId })).toBeNull();
+      expect(
+        await getSlackAccountForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+      expect(
+        await getSlackSettingsForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+    });
+
+    it("purgeSlackWorkspace leaves another workspace untouched", async () => {
+      await purgeSlackWorkspace({ db, teamId });
+      expect(
+        await getSlackInstallationForTeam({ db, teamId: otherTeamId }),
+      ).not.toBeNull();
+      expect(
+        await getSlackAccountForTeam({
+          db,
+          userId: otherUser.id,
+          teamId: otherTeamId,
+        }),
+      ).not.toBeNull();
+      expect(
+        await getSlackSettingsForTeam({
+          db,
+          userId: otherUser.id,
+          teamId: otherTeamId,
+        }),
+      ).not.toBeNull();
+    });
+
+    it("purgeSlackWorkspace is a no-op the second time and for an unknown workspace", async () => {
+      await purgeSlackWorkspace({ db, teamId });
+      expect(await purgeSlackWorkspace({ db, teamId })).toEqual({
+        accounts: 0,
+        settings: 0,
+        userIds: [],
+      });
+      expect(await purgeSlackWorkspace({ db, teamId: "TUNKNOWN" })).toEqual({
+        accounts: 0,
+        settings: 0,
+        userIds: [],
+      });
+    });
+
+    it("purgeSlackWorkspace with a cutoff keeps rows written after it", async () => {
+      const hourAgo = new Date(Date.now() - 3600 * 1000);
+      expect(
+        await purgeSlackWorkspace({ db, teamId, writtenBefore: hourAgo }),
+      ).toEqual({ accounts: 0, settings: 0, userIds: [] });
+      expect(await getSlackInstallationForTeam({ db, teamId })).not.toBeNull();
+      expect(
+        await getSlackAccountForTeam({ db, userId: user.id, teamId }),
+      ).not.toBeNull();
+      expect(
+        await getSlackSettingsForTeam({ db, userId: user.id, teamId }),
+      ).not.toBeNull();
+
+      const soon = new Date(Date.now() + 60 * 1000);
+      expect(
+        await purgeSlackWorkspace({ db, teamId, writtenBefore: soon }),
+      ).toEqual({ accounts: 1, settings: 1, userIds: [user.id] });
+      expect(await getSlackInstallationForTeam({ db, teamId })).toBeNull();
+    });
+
+    it("unlinking a member also deletes their settings for that workspace", async () => {
+      await deleteSlackAccount({ db, userId: user.id, teamId });
+      expect(
+        await getSlackAccountForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+      expect(
+        await getSlackSettingsForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+      expect(
+        await getSlackSettingsForTeam({
+          db,
+          userId: otherUser.id,
+          teamId: otherTeamId,
+        }),
+      ).not.toBeNull();
+    });
+
+    it("purgeSlackWorkspace with a cutoff still deletes settings left by a member who is no longer linked", async () => {
+      // Settings without a link, as an unlink before this change left them.
+      await db
+        .delete(schema.slackAccount)
+        .where(eq(schema.slackAccount.teamId, teamId));
+      const soon = new Date(Date.now() + 60 * 1000);
+      expect(
+        await purgeSlackWorkspace({ db, teamId, writtenBefore: soon }),
+      ).toEqual({ accounts: 0, settings: 1, userIds: [] });
+      expect(
+        await getSlackSettingsForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+    });
+
+    it("deleteSlackAccountsBySlackUserIds removes only the named users of that workspace, with their settings", async () => {
+      const result = await deleteSlackAccountsBySlackUserIds({
+        db,
+        teamId,
+        // The second id belongs to the other workspace and must not match.
+        slackUserIds: [slackUserId, otherSlackUserId],
+      });
+      expect(result).toEqual({ accounts: 1, userIds: [user.id] });
+
+      expect(
+        await getSlackAccountForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+      expect(
+        await getSlackSettingsForTeam({ db, userId: user.id, teamId }),
+      ).toBeNull();
+      // The installation stays: only user tokens were revoked.
+      expect(await getSlackInstallationForTeam({ db, teamId })).not.toBeNull();
+      expect(
+        await getSlackAccountForTeam({
+          db,
+          userId: otherUser.id,
+          teamId: otherTeamId,
+        }),
+      ).not.toBeNull();
+    });
+
+    it("deleteSlackAccountsBySlackUserIds handles a list longer than one statement can bind", async () => {
+      const many = Array.from({ length: 70_000 }, (_, i) => `UNOBODY${i}`);
+      const result = await deleteSlackAccountsBySlackUserIds({
+        db,
+        teamId,
+        slackUserIds: [...many, slackUserId],
+      });
+      expect(result).toEqual({ accounts: 1, userIds: [user.id] });
+    });
+
+    it("deleteSlackAccountsBySlackUserIds with no ids changes nothing", async () => {
+      expect(
+        await deleteSlackAccountsBySlackUserIds({
+          db,
+          teamId,
+          slackUserIds: [],
+        }),
+      ).toEqual({ accounts: 0, userIds: [] });
+      expect(
+        await getSlackAccountForTeam({ db, userId: user.id, teamId }),
+      ).not.toBeNull();
     });
   });
 });

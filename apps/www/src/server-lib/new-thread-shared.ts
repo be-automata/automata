@@ -40,6 +40,7 @@ import { sendLoopsEvent, updateLoopsContact } from "@/lib/loops";
 import { getSandboxSizeForUser } from "@/lib/subscription-tiers";
 import { getFeatureFlagForUser } from "@terragon/shared/model/feature-flags";
 import { getThreadChatHistory } from "./compact";
+import { describeError } from "@/lib/describe-error";
 
 export interface CreateThreadOptions {
   userId: string;
@@ -381,7 +382,7 @@ export async function createNewThread({
       deliveryId,
       delayMs,
     }).catch((error) => {
-      console.error("Error in startAgentMessage:", error);
+      console.error("Error in startAgentMessage:", describeError(error));
     }),
   );
   updateThreadMetadata();

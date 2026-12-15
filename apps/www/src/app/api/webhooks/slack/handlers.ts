@@ -19,6 +19,7 @@ import {
   getSlackInstallationForRoute,
   SlackRequestRoute,
 } from "./route-fence";
+import { summarizeSlackMention } from "./log";
 
 export interface SlackAppMentionEvent {
   type: string;
@@ -295,7 +296,9 @@ async function getChannelName({
   } catch (error) {
     console.warn(
       `[slack webhook] Failed to fetch channel info for ${event.channel}`,
-      error,
+      // The message only: a Slack client error can carry the request, and
+      // with it the bot token.
+      error instanceof Error ? error.message : String(error),
     );
     return event.channel;
   }
@@ -397,7 +400,10 @@ export async function handleAppMentionEvent(
   event: SlackAppMentionEvent,
   route: SlackRequestRoute,
 ): Promise<void> {
-  console.log("[slack webhook] Received app mention", event);
+  console.log(
+    "[slack webhook] Received app mention",
+    summarizeSlackMention(event),
+  );
   // Skip processing if this is an edited message
   if (event.edited) {
     console.log("[slack webhook] Skipping edited message");
@@ -575,6 +581,9 @@ export async function handleAppMentionEvent(
     });
     console.log("[slack webhook] Successfully created thread", threadId);
   } catch (error) {
-    console.error("[slack webhook] Error handling app mention:", error);
+    console.error(
+      "[slack webhook] Error handling app mention:",
+      error instanceof Error ? error.message : String(error),
+    );
   }
 }
