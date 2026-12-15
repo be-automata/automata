@@ -22,14 +22,14 @@ Decisions taken with the owner on 2026-12-15, in addition to the ticket's D1–D
 Uncommitted, written before this run. An independent validation on 2026-12-15 opened the files
 and judged criteria 1–6, 8, 9, 12, 13, 14, 17, 18 and 19 met. Do not rebuild them.
 
-| Criteria  | Where                                                                                                                                                                                              |
-| :-------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1–6, 8–10 | `apps/www/src/app/api/webhooks/slack/lifecycle.ts`, `handle-request.ts`, `packages/shared/src/model/slack.ts`, `packages/shared/src/model/self-heal-tx.ts`                                         |
-| 11        | `apps/www/src/app/api/webhooks/slack/log.ts`, `handle-request.ts`, `handlers.ts` — incomplete, see G1                                                                                              |
-| 12–14     | `apps/www/src/lib/slack-app-manifest.ts`, `deploy/slack-app-manifest.json`, `apps/www/src/lib/slack-oauth-state.ts`, `apps/www/src/app/api/auth/slack/callback/route.ts`                           |
-| 15–17     | `apps/www/src/lib/legal-entity.ts`, `apps/www/src/app/(no-sidebar)/privacy/page.tsx`, `apps/www/src/app/(no-sidebar)/slack/page.tsx`, `Footer.tsx`, `sitemap.ts` — 15 and 16 incomplete, see G2–G4 |
-| 18–19     | `apps/docs/content/docs/integrations/slack-integration.mdx`, `release-notes.mdx`, `apps/www/src/lib/constants.ts` — wording, see G2                                                                |
-| 20        | `docs/runbooks/slack-marketplace-submission.md`, `docs/adr/ADR-015/016/017`, `docs/adr/README.md` — ADR-015 stale, see G5                                                                          |
+| Criteria  | Where                                                                                                                                                                                |
+| :-------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1–6, 8–10 | `apps/www/src/app/api/webhooks/slack/lifecycle.ts`, `handle-request.ts`, `packages/shared/src/model/slack.ts`, `packages/shared/src/model/self-heal-tx.ts`                           |
+| 11        | `apps/www/src/app/api/webhooks/slack/log.ts`, `handle-request.ts`, `handlers.ts` — incomplete, see G1                                                                                |
+| 12–14     | `apps/www/src/lib/slack-app-manifest.ts`, `deploy/slack-app-manifest.json`, `apps/www/src/lib/slack-oauth-state.ts`, `apps/www/src/app/api/auth/slack/callback/route.ts`             |
+| 15–17     | `apps/www/src/lib/legal-entity.ts`, `apps/www/src/app/(no-sidebar)/privacy/page.tsx`, `apps/www/src/app/(no-sidebar)/slack/page.tsx`, `Footer.tsx` — 15 and 16 incomplete, see G2–G4 |
+| 18–19     | `apps/docs/content/docs/integrations/slack-integration.mdx`, `release-notes.mdx`, `apps/www/src/lib/constants.ts` — wording, see G2                                                  |
+| 20        | `docs/runbooks/slack-marketplace-submission.md`, `docs/adr/ADR-015/016/017`, `docs/adr/README.md` — ADR-015 stale, see G5                                                            |
 
 Criterion 10's timing half was measured on 2026-12-06 against `main`'s `handle-request.ts`
 (p95 0.0137–0.0143 ms before, 0.0141–0.0147 ms after, four runs of 10,000); nothing in the
@@ -150,3 +150,7 @@ this spec. Applied, and binding on the phases above:
 - **Criterion 10:** the timing is re-measured in this run, not carried from 2026-12-06.
 - The ticket's definition of done (criteria 1 to 20) cannot be met by this PR: it references #778
   and does not close it.
+- **`/slack` is deliberately not in `sitemap.ts`.** The sitemap's base URL is still
+  `https://www.terragonlabs.com` (`apps/www/src/app/sitemap.ts:4`), a host being retired; an entry
+  there would publish the page on the wrong host. It is added when the sitemap moves to the app
+  host.

@@ -205,6 +205,10 @@ in these ways; ADR-015 step 6 and ADR-016 step 4 hold the reasoning.
 - The transaction helper is imported as `withBoundedTx`, a neutral alias of `withSelfHealTx`.
 - `log.ts` also exports `describeError`: the log gets the database's reason and code, not the
   query text or the error object.
+- AD-8 and `pseudocode.md` §9 describe the install link as
+  `/settings/integrations?integration=slack` with sign-in first. The page links to
+  `/settings/integrations`, a signed-out visitor is redirected to the home page with no return
+  path, and the text beside the link spells out the steps instead.
 - AD-6's comparison of the user docs table to the scope-reasons record is written with the docs
   in phase 4; today the record is checked by `tsc` and one unit test.
 

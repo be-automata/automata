@@ -58,4 +58,9 @@ tolerance of 5% or 1 microsecond. The benchmark file was temporary and is not in
   uninstall) and twelve should-fix findings, all applied except a stricter e2e assertion, which
   could not be run here.
 - Simplify: not run; the skill was not available in the session.
-- roborev: see the PR.
+- roborev (job 1926, range `f02de3f..30da0ef`): assessment Pass, three findings. Medium: a
+  platform-signed event is ignored when the workspace's installation belongs to an
+  organization's own app; recorded as an accepted edge in ADR-015 (the fix is an issuing-app
+  column). Low: `design.md` AD-8 was stale; amended. Low: `/slack` missing from the sitemap;
+  deliberate, the sitemap still points at the retired host (reason in the spec). No code
+  changed, so the review was not flushed a second time.

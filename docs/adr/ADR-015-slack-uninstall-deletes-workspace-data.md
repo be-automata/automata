@@ -96,6 +96,12 @@ Positive:
 
 Negative / watch:
 
+- **Accepted edge (roborev, 2026-12-15):** when a workspace's one installation row belongs to an
+  organization's own Slack app, a platform-signed event for that workspace is ignored
+  (`no_installation_for_route`). A member's link issued through the platform app there, whose
+  token Slack then revokes, keeps its row with a dead token. Deleting it on the platform's word
+  could instead remove a link the organization's app issued, because `slack_account` does not
+  record the issuing app. The fix is that column, not a wider delete; it is out of scope here.
 - **Accepted edge (security review, 2026-12-06):** `slack_account` has no column for which Slack
   app issued the link. On the platform route, an `app_uninstalled` for a workspace with no
   installation row deletes every linked account in that workspace, which could include one
