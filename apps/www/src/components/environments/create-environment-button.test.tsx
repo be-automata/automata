@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("@/components/auth", () => ({
-  signInWithGithub: vi.fn(),
+  linkGithubAccount: vi.fn(),
 }));
 
-const { signInWithGithub } = await import("@/components/auth");
+const { linkGithubAccount } = await import("@/components/auth");
 const { RepoListEmptyState } = await import("./create-environment-button");
 
 interface ElementWithProps {
@@ -54,7 +54,7 @@ describe("RepoListEmptyState", () => {
     const onClick = findOnClick(element);
     expect(onClick).toBeDefined();
     onClick?.();
-    expect(signInWithGithub).toHaveBeenCalledWith(
+    expect(linkGithubAccount).toHaveBeenCalledWith(
       expect.objectContaining({ returnUrl: "/environments" }),
     );
   });
