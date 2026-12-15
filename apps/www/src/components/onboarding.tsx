@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { VisuallyHidden } from "@radix-ui/react-visually-hidden";
 import posthog from "posthog-js";
 import { GithubIcon } from "./icons/github";
-import { signInWithGithub } from "./auth";
+import { linkGithubAccount } from "./auth";
 import { userCredentialsRefetchAtom } from "@/atoms/user-credentials";
 import { userFlagsRefetchAtom } from "@/atoms/user-flags";
 import { useServerActionQuery } from "@/queries/server-action-helpers";
@@ -228,12 +228,11 @@ function GithubStepContents({
     if (githubTokenMissing) {
       // Email/password (or magic-link) accounts have no GitHub OAuth token,
       // so the App-install flow can't help — repos are listed with the USER
-      // token. Send them through GitHub sign-in; better-auth matches the
-      // existing github account row and stores the token on callback.
-      void signInWithGithub({
+      // token. Link GitHub to the signed-in account; signing in with GitHub
+      // would switch to (or create) a different user instead.
+      void linkGithubAccount({
         setLoading: setIsConnectingGithub,
         returnUrl: "/welcome",
-        location: "onboarding",
       });
       return;
     }
@@ -281,8 +280,8 @@ function GithubStepContents({
         <div className="text-sm text-muted-foreground text-center">
           {githubTokenMissing ? (
             <>
-              Your account isn't connected to GitHub yet. Connect it so
-              Terragon can list your repositories.
+              Your account isn't connected to GitHub yet. Connect it so Terragon
+              can list your repositories.
             </>
           ) : (
             <>

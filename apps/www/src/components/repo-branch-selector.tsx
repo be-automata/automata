@@ -8,7 +8,7 @@ import {
   useUserReposQuery,
 } from "@/queries/user-repo-queries";
 import { getGHAppInstallUrl } from "@/lib/gh-app-url";
-import { signInWithGithub } from "@/components/auth";
+import { linkGithubAccount } from "@/components/auth";
 import { cn } from "@/lib/utils";
 
 /**
@@ -29,10 +29,10 @@ export function githubReconnectActionItem(returnUrl = "/dashboard") {
     label: "Reconnect GitHub",
     icon: <Github className="size-4 shrink-0" />,
     action: () => {
-      void signInWithGithub({
-        returnUrl,
-        location: "repo_picker",
-      });
+      // linkSocial, not signIn.social: it refreshes the token on the github
+      // row the signed-in user already has, and creates that row for an
+      // email/password user. Signing in would switch to another user.
+      void linkGithubAccount({ returnUrl });
     },
   };
 }

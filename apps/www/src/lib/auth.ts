@@ -161,6 +161,18 @@ export const auth = betterAuth({
     enabled: env.AUTH_EMAIL_PASSWORD_ENABLED,
     requireEmailVerification: false,
   },
+  account: {
+    accountLinking: {
+      // Linking GitHub to a signed-in email/password account (onboarding's
+      // "Connect GitHub Account") is refused by default when the GitHub
+      // primary email differs from the account email — the normal case for
+      // a company login (ext_x@company.com) and a personal GitHub. Linking
+      // needs a live session plus the GitHub owner's OAuth consent, so a
+      // different email is no takeover risk. It does not touch implicit
+      // linking on signIn.social (GitHub is not a trusted provider).
+      allowDifferentEmails: true,
+    },
+  },
   session: {
     expiresIn: SESSION_EXPIRES_IN_SECONDS, // 60 days (2 months)
     updateAge: SESSION_UPDATE_AGE_SECONDS, // Update session if it's older than 1 day
