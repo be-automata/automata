@@ -68,6 +68,41 @@ export async function signInWithGithub({
   );
 }
 
+/**
+ * Attach GitHub to the account that is ALREADY signed in (email/password or
+ * magic-link users, e.g. an org owner created without GitHub). signIn.social
+ * cannot do this: it signs in as whichever Automata user owns that GitHub
+ * identity or email, creating a new user when none matches, so the current
+ * account never gets a token. linkSocial adds the github account row to the
+ * session user instead.
+ */
+export async function linkGithubAccount({
+  setLoading,
+  returnUrl,
+}: {
+  setLoading?: (loading: boolean) => void;
+  returnUrl: string;
+}) {
+  posthog.capture("link_github_clicked", { returnUrl });
+
+  await authClient.linkSocial(
+    {
+      provider: "github",
+      callbackURL: returnUrl,
+      errorCallbackURL: returnUrl,
+      scopes: ["repo", "workflow"],
+    },
+    {
+      onRequest: (_ctx) => {
+        setLoading?.(true);
+      },
+      onResponse: (_ctx) => {
+        setLoading?.(false);
+      },
+    },
+  );
+}
+
 export function SignInGithhubButton({
   location,
   labelOverride,
