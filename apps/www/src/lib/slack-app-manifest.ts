@@ -6,6 +6,9 @@
  * Scopes are the minimum the code calls. Every scope change makes each
  * installed workspace re-approve the app (and an Enterprise Grid org
  * re-approve it org-wide), so add one only with the call that needs it.
+ *
+ * Scope policy for the Marketplace listing: docs/adr/ADR-017 (proposed).
+ * Changing a scope: docs/runbooks/slack-marketplace-submission.md.
  */
 export const SLACK_BOT_SCOPES = [
   // app_mention events.
@@ -22,10 +25,63 @@ export const SLACK_BOT_SCOPES = [
   "channels:read",
   "groups:read",
   "mpim:read",
-  // Direct messages to a user (task alerts); requested now so adding them
-  // later does not force every workspace to re-approve.
-  "im:write",
 ] as const;
+
+export type SlackBotScope = (typeof SLACK_BOT_SCOPES)[number];
+
+/**
+ * Why each scope is requested: the Slack method the code calls and what the
+ * product does with the result. Slack's review asks for this per scope, and a
+ * scope with no entry here does not compile (ADR-017). The user docs and the
+ * Marketplace listing are written from this record.
+ */
+export const SLACK_BOT_SCOPE_REASONS = {
+  "app_mentions:read": {
+    method: "Events API: app_mention",
+    reason:
+      "Receives the message that mentions the app, which is how a member starts a coding task.",
+  },
+  "chat:write": {
+    method: "chat.postMessage",
+    reason:
+      "Replies in the thread with a link to the task, and prompts a member to link their account or finish setup.",
+  },
+  "users:read": {
+    method: "users.info, bots.info",
+    reason:
+      "Shows who wrote each message in the thread by name instead of by id in the task given to the agent.",
+  },
+  "channels:history": {
+    method: "conversations.history, conversations.replies",
+    reason:
+      "Confirms the mention with Slack and reads the thread it was posted in, in public channels, so the agent has the conversation as context.",
+  },
+  "groups:history": {
+    method: "conversations.history, conversations.replies",
+    reason:
+      "Confirms the mention with Slack and reads the thread it was posted in, in private channels the app was invited to.",
+  },
+  "mpim:history": {
+    method: "conversations.history, conversations.replies",
+    reason:
+      "Confirms the mention with Slack and reads the thread it was posted in, in group direct messages the app was added to.",
+  },
+  "channels:read": {
+    method: "conversations.info",
+    reason:
+      "Reads the public channel's name so the task says where the request came from.",
+  },
+  "groups:read": {
+    method: "conversations.info",
+    reason:
+      "Reads the private channel's name so the task says where the request came from.",
+  },
+  "mpim:read": {
+    method: "conversations.info",
+    reason:
+      "Reads the group direct message's name so the task says where the request came from.",
+  },
+} satisfies Record<SlackBotScope, { method: string; reason: string }>;
 
 /** Events the app subscribes to. */
 export const SLACK_BOT_EVENTS = [

@@ -1,3 +1,5 @@
+import { inspect } from "node:util";
+
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { handleAppMentionEvent, SlackAppMentionEvent } from "./handlers";
 import { PLATFORM_SLACK_ROUTE } from "./route-fence";
@@ -832,6 +834,48 @@ describe("handleAppMentionEvent", () => {
       });
       await handleAppMentionEvent(createBasicEvent(), PLATFORM_SLACK_ROUTE);
       expect(newThreadInternal).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("after an uninstall (spec R1.3)", () => {
+    it("a mention for a workspace whose installation was deleted posts nothing and starts no task", async () => {
+      await db
+        .delete(slackInstallation)
+        .where(eq(slackInstallation.teamId, teamId));
+      vi.mocked(slackWebApi.WebClient).mockClear();
+
+      await handleAppMentionEvent(createBasicEvent(), PLATFORM_SLACK_ROUTE);
+
+      expect(newThreadInternal).not.toHaveBeenCalled();
+      // No client is built, so nothing can be posted with a stale token.
+      expect(slackWebApi.WebClient).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("logging (spec R6.1)", () => {
+    it("never writes the mention's message text to the log", async () => {
+      const marker = "MARKER-do-not-log-this-message-text";
+      const spies = [
+        vi.spyOn(console, "log").mockImplementation(() => {}),
+        vi.spyOn(console, "error").mockImplementation(() => {}),
+      ];
+      try {
+        await handleAppMentionEvent(
+          createBasicEvent({ text: `<@B123456789> ${marker}` }),
+          PLATFORM_SLACK_ROUTE,
+        );
+        const output = spies
+          .flatMap((spy) => spy.mock.calls)
+          .map((args) => inspect(args, { depth: 8, breakLength: Infinity }))
+          .join("\n");
+        // The handler ran far enough to start the task, so the text was seen.
+        expect(newThreadInternal).toHaveBeenCalledTimes(1);
+        expect(output).not.toContain(marker);
+      } finally {
+        for (const spy of spies) {
+          spy.mockRestore();
+        }
+      }
     });
   });
 });

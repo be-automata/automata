@@ -1,41 +1,77 @@
 ---
 title: Slack Integration
-description: Interact with Terragon directly from Slack
+description: Start coding agent tasks from Slack with the Automata app
 ---
 
-import { House } from "lucide-react";
 import { Steps, Step } from "fumadocs-ui/components/steps";
-import { Tabs, Tab } from "fumadocs-ui/components/tabs";
 import { Callout } from "fumadocs-ui/components/callout";
 
-## @Terragon on Slack
+## @Automata on Slack
 
 <Callout type="info">
-  To mention @Terragon on Slack, you must first connect your Slack workspace in [Settings](https://www.terragonlabs.com/settings/integrations).
+  Before you can mention @Automata in Slack, an owner or admin of your
+  organization installs the app from **Settings → Integrations**, and you link
+  your Slack account there.
 </Callout>
 
-### How It Works
+### How it works
 
-Mention `@Terragon` in Slack to create new Terragon tasks. Terragon will kick off a new task with the context of the message and respond with a link to the task created. When used in threads, terragon will include the thread context as well.
+Mention `@Automata` in a Slack channel or thread to start a coding task. Automata
+starts the task with the message as its prompt and replies with a link to it.
+In a thread, the thread so far (up to 100 messages) is included as context.
 
-### What Happens
+### What happens
 
-When you mention `@Terragon`:
+When you mention `@Automata`:
 
 <Steps>
-  <Step>A new task is created automatically with the context of the message</Step>
-  <Step>
-    For messages in threads, Terragon will include the full thread context.
-  </Step>
-  <Step>
-    Terragon will respond with a link to the task created
-  </Step>
-  <Step>Work begins in an isolated sandbox</Step>
-  <Step>
-    You'll see the task appear in [<House className="inline-block w-4 h-4 mx-1" /> **Home**](https://www.terragonlabs.com)
-  </Step>
+  <Step>A new task is created with the message as its prompt.</Step>
+  <Step>In a thread, the thread so far is included as context.</Step>
+  <Step>Automata replies in the thread with a link to the task.</Step>
+  <Step>Work begins in an isolated sandbox.</Step>
+  <Step>The task appears on **Home**.</Step>
 </Steps>
+
+<Callout type="warn">
+  Tasks are carried out by AI models. Their output can be inaccurate or
+  incomplete: review every change and pull request before you merge it.
+</Callout>
 
 ### Configuration
 
-You can configure the default repository and model for Terragon to use when creating tasks in Slack after connecting your workspace in [Settings](https://www.terragonlabs.com/settings/integrations).
+After you link your account, choose the default repository and model Automata
+uses for tasks started from Slack in **Settings → Integrations**.
+
+### Permissions
+
+The app asks Slack for these permissions, and uses each one only for the reason
+given.
+
+| Scope               | Slack method                                 | Why                                                                                                                                      |
+| :------------------ | :------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------- |
+| `app_mentions:read` | Events API: app_mention                      | Receives the message that mentions the app, which is how a member starts a coding task.                                                  |
+| `chat:write`        | chat.postMessage                             | Replies in the thread with a link to the task, and prompts a member to link their account or finish setup.                               |
+| `users:read`        | users.info, bots.info                        | Shows who wrote each message in the thread by name instead of by id in the task given to the agent.                                      |
+| `channels:history`  | conversations.history, conversations.replies | Confirms the mention with Slack and reads the thread it was posted in, in public channels, so the agent has the conversation as context. |
+| `groups:history`    | conversations.history, conversations.replies | Confirms the mention with Slack and reads the thread it was posted in, in private channels the app was invited to.                       |
+| `mpim:history`      | conversations.history, conversations.replies | Confirms the mention with Slack and reads the thread it was posted in, in group direct messages the app was added to.                    |
+| `channels:read`     | conversations.info                           | Reads the public channel's name so the task says where the request came from.                                                            |
+| `groups:read`       | conversations.info                           | Reads the private channel's name so the task says where the request came from.                                                           |
+| `mpim:read`         | conversations.info                           | Reads the group direct message's name so the task says where the request came from.                                                      |
+
+### Uninstalling and your data
+
+- **Unlink your account:** in **Settings → Integrations**. Your Slack account
+  link and your Slack settings are deleted.
+- **Remove the app from a workspace:** a Slack workspace admin removes it in
+  Slack. As soon as Slack tells Automata, the workspace's tokens, every linked
+  account and all Slack settings are deleted.
+- **Tasks started from Slack** keep the message and thread text after the app is
+  removed. The member who started a task can delete it, which removes it and its
+  messages from Automata; a task they forked or redid from it keeps its own copy
+  until it is deleted too. To have every copy we store deleted, including stored
+  agent session files, email
+  [support@beautomata.com](mailto:support@beautomata.com).
+
+The privacy policy's Slack section lists everything collected and how long it is
+kept.

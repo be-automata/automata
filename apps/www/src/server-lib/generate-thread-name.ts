@@ -3,6 +3,7 @@ import { openai } from "@ai-sdk/openai";
 import * as z from "zod/v4";
 import { DBUserMessage } from "@terragon/shared";
 import { richTextToPlainText } from "@/components/promptbox/tiptap-to-richtext";
+import { describeError } from "@/lib/describe-error";
 
 const threadNameSchema = z.object({
   name: z
@@ -13,7 +14,6 @@ const threadNameSchema = z.object({
 export async function generateThreadName(
   message: DBUserMessage,
 ): Promise<string> {
-  console.log("generateThreadName", message);
   const prompt = message.parts
     .map((part) => {
       if (part.type === "text") {
@@ -57,7 +57,9 @@ Generate a name that someone could easily understand at a glance.`;
     console.log("[ai/generateObject] response_id:", result.response?.id);
     return (result.object as z.infer<typeof threadNameSchema>).name;
   } catch (error) {
-    console.error("Failed to generate thread name:", error);
+    // Log a description only: an AI SDK call error carries the request body,
+    // which holds the member's message text.
+    console.error("Failed to generate thread name:", describeError(error));
     // Fallback to the original prompt
     return prompt;
   }

@@ -24,8 +24,7 @@
         "mpim:history",
         "channels:read",
         "groups:read",
-        "mpim:read",
-        "im:write"
+        "mpim:read"
       ],
       "user": ["openid", "profile", "email"]
     }

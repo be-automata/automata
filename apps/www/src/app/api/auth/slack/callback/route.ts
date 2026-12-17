@@ -4,6 +4,7 @@ import { encryptValue } from "@terragon/utils/encryption";
 import {
   decodeSlackOAuthState,
   isRequestedSlackTeam,
+  isSlackOAuthStateFresh,
 } from "@/lib/slack-oauth-state";
 import { env } from "@terragon/env/apps-www";
 import { redirect, notFound } from "next/navigation";
@@ -59,12 +60,11 @@ export async function GET(request: NextRequest) {
   if (!decodedState) {
     return fail("invalid_state");
   }
-  const { userId: stateUserId, timestamp, type, organizationId } = decodedState;
+  const { userId: stateUserId, type, organizationId } = decodedState;
   if (stateUserId !== userId) {
     return fail("invalid_state");
   }
-  // State should be less than 24 hours old
-  if (timestamp < Date.now() - 1000 * 60 * 60 * 24) {
+  if (!isSlackOAuthStateFresh(decodedState, Date.now())) {
     return fail("invalid_state");
   }
   // Handle OAuth errors

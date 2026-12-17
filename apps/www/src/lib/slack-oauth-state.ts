@@ -69,6 +69,27 @@ export function decodeSlackOAuthState(
   }
 }
 
+/** How long a minted state is accepted by the callback (ADR-017). */
+export const SLACK_OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
+
+/** Tolerance for a state stamped slightly ahead of this server's clock. */
+const SLACK_OAUTH_STATE_CLOCK_SKEW_MS = 60 * 1000;
+
+/**
+ * Whether the state was minted recently enough to be the flow the user just
+ * started: not older than the window, and not from the future.
+ */
+export function isSlackOAuthStateFresh(
+  state: Pick<SlackOAuthState, "timestamp">,
+  now: number,
+): boolean {
+  const age = now - state.timestamp;
+  return (
+    age >= -SLACK_OAUTH_STATE_CLOCK_SKEW_MS &&
+    age <= SLACK_OAUTH_STATE_MAX_AGE_MS
+  );
+}
+
 /**
  * Whether Slack returned the workspace the flow asked for. A flow that named
  * no workspace accepts any.

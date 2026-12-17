@@ -60,3 +60,9 @@ export async function withSelfHealTx<T>(
     return fn(tx);
   });
 }
+
+/**
+ * The same bounded transaction under a neutral name, for callers outside
+ * self-heal (it was already used by audit and delivery code).
+ */
+export const withBoundedTx = withSelfHealTx;

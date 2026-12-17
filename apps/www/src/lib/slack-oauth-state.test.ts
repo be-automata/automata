@@ -5,6 +5,8 @@ import {
   decodeSlackOAuthState,
   encodeSlackOAuthState,
   isRequestedSlackTeam,
+  isSlackOAuthStateFresh,
+  SLACK_OAUTH_STATE_MAX_AGE_MS,
 } from "./slack-oauth-state";
 
 const KEY = "a".repeat(64);
@@ -88,5 +90,47 @@ describe("isRequestedSlackTeam", () => {
       true,
     );
     expect(isRequestedSlackTeam({ teamId: null }, "T0AUTOMATA1")).toBe(true);
+  });
+});
+
+describe("isSlackOAuthStateFresh (spec R5.1, ADR-017)", () => {
+  const NOW = 1_800_000_000_000;
+
+  it("allows ten minutes, not a day", () => {
+    expect(SLACK_OAUTH_STATE_MAX_AGE_MS).toBe(10 * 60 * 1000);
+  });
+
+  it("accepts a state minted within the window", () => {
+    expect(isSlackOAuthStateFresh({ timestamp: NOW }, NOW)).toBe(true);
+    expect(
+      isSlackOAuthStateFresh(
+        { timestamp: NOW - SLACK_OAUTH_STATE_MAX_AGE_MS },
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects a state older than the window", () => {
+    expect(
+      isSlackOAuthStateFresh(
+        { timestamp: NOW - SLACK_OAUTH_STATE_MAX_AGE_MS - 1 },
+        NOW,
+      ),
+    ).toBe(false);
+    expect(
+      isSlackOAuthStateFresh({ timestamp: NOW - 60 * 60 * 1000 }, NOW),
+    ).toBe(false);
+  });
+
+  it("tolerates a state stamped slightly ahead of this server's clock", () => {
+    expect(isSlackOAuthStateFresh({ timestamp: NOW + 30 * 1000 }, NOW)).toBe(
+      true,
+    );
+  });
+
+  it("rejects a state minted well in the future", () => {
+    expect(
+      isSlackOAuthStateFresh({ timestamp: NOW + 5 * 60 * 1000 }, NOW),
+    ).toBe(false);
   });
 });

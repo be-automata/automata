@@ -1,0 +1,514 @@
+{
+  "criteria": [
+    {
+      "id": "AC-1",
+      "text": "A signed `app_uninstalled` for workspace T leaves no `slack_installation`, `slack_account` or `slack_settings` row for T, and leaves another workspace's rows unchanged.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "app_uninstalled deletes that workspace's rows and no other's"
+        },
+        {
+          "kind": "file",
+          "path": "packages/shared/src/model/slack.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "packages/shared/src/model/slack.test.ts",
+          "name": "purgeSlackWorkspace deletes the installation, accounts and settings of one workspace"
+        },
+        {
+          "kind": "test",
+          "path": "packages/shared/src/model/slack.test.ts",
+          "name": "unlinking a member also deletes their settings for that workspace"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-2",
+      "text": "`tokens_revoked` naming the installation's bot user has the same effect as criterion 1. `tokens_revoked` listing user ids removes exactly those members' `slack_account` rows in T and their `slack_settings` for T, and keeps the installation.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "tokens_revoked naming the installation's bot user purges the workspace"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "tokens_revoked for users removes exactly their accounts and settings"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-3",
+      "text": "After criterion 1, a mention for T posts nothing to Slack, builds no Slack client and creates no task.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handlers.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handlers.test.ts",
+          "name": "a mention for a workspace whose installation was deleted posts nothing and starts no task"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-4",
+      "text": "The same event twice, or an event for an unknown workspace, returns 200 and changes nothing.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "the same event twice, or for an unknown workspace, changes nothing"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "an uninstall for a workspace we do not hold is acknowledged"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-5",
+      "text": "On an organization's route, an event naming a workspace bound to another organization, or a workspace with no installation, changes nothing. An event whose `api_app_id` differs from the installation's `app_id` changes nothing.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "an event naming another organization's workspace is ignored"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "ignores an event from a different Slack app than the one installed"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-6",
+      "text": "An uninstall whose `event_time` is more than 5 seconds older than the installation row is ignored. A user revocation removes only links written at or before the event, including after the admin reinstalled. On the platform route with no installation row, a late uninstall keeps a member who linked again.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "an uninstall that predates the current installation (a reinstall) deletes nothing"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "a late user revocation still removes the old link after the admin reinstalled"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/lifecycle.test.ts",
+          "name": "a late uninstall keeps a member who linked again"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-7",
+      "text": "Within 14 business days of an uninstall, the Slack message text stored in every task started from a mention in that workspace is erased; the task, its results and its pull-request link remain. **Not built anywhere yet; design first.** Acknowledgement",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "DEFERRED",
+      "evidence": [],
+      "defer": {
+        "reason": "blocked-by-dependency",
+        "when": "be-automata/automata#779 (erase Slack message text from tasks after an uninstall, design first): its criteria 1-10 and its tests verify this; the privacy page and docs promise nothing until it ships",
+        "confirmed_by": "Luis J. Espinoza (owner and tech lead), 2026-12-15"
+      }
+    },
+    {
+      "id": "AC-8",
+      "text": "The webhook answers 200 for a lifecycle event only after the delete committed. A delete that throws answers 5xx, and the redelivered event then succeeds.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "acknowledges an uninstall only after the purge resolved"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "a purge that fails answers 5xx so Slack redelivers, and the redelivery succeeds"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-9",
+      "text": "Each delete statement is capped at 2 seconds, and a list of 70,000 user ids does not exceed the database's bind limit.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "packages/shared/src/model/slack-purge-timeout.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "packages/shared/src/model/slack-purge-timeout.test.ts",
+          "name": "purgeSlackWorkspace runs in a transaction with that cap"
+        },
+        {
+          "kind": "file",
+          "path": "packages/shared/src/model/slack.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "packages/shared/src/model/slack.test.ts",
+          "name": "handles a list longer than one statement can bind"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-10",
+      "text": "A mention is still acknowledged without waiting on lifecycle work. In-process p95 acknowledgement time for a mention is within 5% or 1 microsecond of `main`. Logging",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "a mention does not take the lifecycle path"
+        },
+        {
+          "kind": "file",
+          "path": "docs/specs/issue-778/gate-log.md"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-11",
+      "text": "Handling a mention, a retry button, an uninstall, a revocation and a failed delete writes no log line containing the message text, a token, an email, a button's stored value, the SQL text or an error object. A failed delete logs the database's reason and error code. Scopes and OAuth",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "a retried task's message text never reaches the log"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handle-request.lifecycle.test.ts",
+          "name": "logs the database's reason, not the query or the error object"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/webhooks/slack/handlers.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/webhooks/slack/handlers.test.ts",
+          "name": "never writes the mention's message text to the log"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/server-lib/generate-thread-name.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/server-lib/generate-thread-name.test.ts",
+          "name": "logs a description of the failure, never the error object"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-12",
+      "text": "The bot scopes are exactly `app_mentions:read`, `chat:write`, `users:read`, `channels:history`, `groups:history`, `mpim:history`, `channels:read`, `groups:read`, `mpim:read`; `deploy/slack-app-manifest.json` equals the generated manifest.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts",
+          "name": "requests no scope the code does not call"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts",
+          "name": "the checked-in platform manifest matches the code"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-13",
+      "text": "Every scope has a recorded API method and reason; a scope without one fails `tsc`.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts",
+          "name": "records the API method and the reason for every scope, and for nothing else"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-14",
+      "text": "A `state` older than 10 minutes, or stamped more than 60 seconds in the future, is rejected with `invalid_state`; the existing user and workspace checks still pass. Pages and docs",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/api/auth/slack/callback/route.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/api/auth/slack/callback/route.test.ts",
+          "name": "rejects a state minted eleven minutes ago as invalid_state"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/slack-oauth-state.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-oauth-state.test.ts",
+          "name": "rejects a state minted well in the future"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-15",
+      "text": "The privacy page has a Slack section stating what is collected, what it is used for, how long it is kept, that it is deleted when the app is removed (including criterion 7's promise), how to request access or deletion by email, that Slack data is not used to train models, and the model provider. **It must not state anything the code does not do: criterion 7 ships with it or the sentence is withheld.**",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/(no-sidebar)/privacy/page.test.tsx"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/privacy/page.test.tsx",
+          "name": "promises no erasure of task text and says what a task keeps"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/privacy/page.test.tsx",
+          "name": "says what is sent to OpenAI, and for what"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/privacy/page.test.tsx",
+          "name": "says Slack data does not train models"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-16",
+      "text": "`GET /slack` signed out returns 200 and shows an overview, how it works, an install path, what happens after install, the scope list with reasons, a link to `/privacy`, a support contact and a notice that AI output can be inaccurate. It follows `DESIGN.md`.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/(no-sidebar)/slack/page.test.tsx"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/slack/page.test.tsx",
+          "name": "tells a signed-out visitor the true install path"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/slack/page.test.tsx",
+          "name": "lists every requested scope"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/e2e/specs/slack-landing.e2e.ts"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-17",
+      "text": "The company name, site and support address on both pages come from one module and contain no \"Terragon\"; the values are confirmed with the owner before merge.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/app/(no-sidebar)/slack/page.test.tsx"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/app/(no-sidebar)/slack/page.test.tsx",
+          "name": "names no other company"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/legal-entity.ts"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-18",
+      "text": "`slack-integration.mdx` uses the listed app name, lists the scopes with the recorded method and reason (a test compares the table to the record), and explains uninstalling and what is deleted.",
+      "tiers": ["local"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts",
+          "name": "the permissions table lists exactly the scopes, with their recorded method and reason"
+        },
+        {
+          "kind": "test",
+          "path": "apps/www/src/lib/slack-app-manifest.test.ts",
+          "name": "uses the listed app name only"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-19",
+      "text": "Release notes have an entry and `RELEASE_NOTES_VERSION` is 19.",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "apps/docs/content/docs/resources/release-notes.mdx"
+        },
+        {
+          "kind": "file",
+          "path": "apps/www/src/lib/constants.ts"
+        }
+      ],
+      "defer": null
+    },
+    {
+      "id": "AC-20",
+      "text": "`docs/runbooks/slack-marketplace-submission.md` covers running the app, changing a scope, and the person-owned submission steps; ADR-015, ADR-016 and ADR-017 exist in the house format and are indexed in `docs/adr/README.md` (ADR-014 is taken on `main`).",
+      "tiers": ["unmapped"],
+      "hints": [],
+      "status": "PASS",
+      "evidence": [
+        {
+          "kind": "file",
+          "path": "docs/runbooks/slack-marketplace-submission.md"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/ADR-015-slack-uninstall-deletes-workspace-data.md"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/ADR-016-slack-lifecycle-purge-before-acknowledgement.md"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/ADR-017-slack-marketplace-listing-scope-and-scopes.md"
+        },
+        {
+          "kind": "file",
+          "path": "docs/adr/README.md"
+        }
+      ],
+      "defer": null
+    }
+  ]
+}

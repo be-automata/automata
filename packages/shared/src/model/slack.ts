@@ -1,4 +1,14 @@
-import { and, eq, getTableColumns, desc, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  getTableColumns,
+  desc,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import * as schema from "../db/schema";
 import type { DB } from "../db";
 import type {
@@ -11,6 +21,7 @@ import type {
   SlackSettings,
 } from "../db/types";
 import { publishBroadcastUserMessage } from "../broadcast-server";
+import { withBoundedTx } from "./self-heal-tx";
 
 export class SlackWorkspaceBoundElsewhereError extends Error {
   constructor(public readonly teamId: string) {
@@ -145,14 +156,26 @@ export async function deleteSlackAccount({
   userId: string;
   teamId: string;
 }) {
-  await db
-    .delete(schema.slackAccount)
-    .where(
-      and(
-        eq(schema.slackAccount.userId, userId),
-        eq(schema.slackAccount.teamId, teamId),
-      ),
-    );
+  // The member's settings for the workspace go with the link: nothing else
+  // would ever delete them (an uninstall only reaches members still linked).
+  await db.transaction(async (tx) => {
+    await tx
+      .delete(schema.slackAccount)
+      .where(
+        and(
+          eq(schema.slackAccount.userId, userId),
+          eq(schema.slackAccount.teamId, teamId),
+        ),
+      );
+    await tx
+      .delete(schema.slackSettings)
+      .where(
+        and(
+          eq(schema.slackSettings.userId, userId),
+          eq(schema.slackSettings.teamId, teamId),
+        ),
+      );
+  });
 }
 
 export async function getSlackInstallationForTeam({
@@ -286,4 +309,167 @@ export async function getSlackInstallationsForAdmin({
   return await db.query.slackInstallation.findMany({
     orderBy: desc(schema.slackInstallation.createdAt),
   });
+}
+
+/**
+ * A purge runs before Slack is acknowledged (ADR-016). Each statement is
+ * capped, so one stuck statement cannot hold the acknowledgement open; the
+ * transaction as a whole is a handful of such statements, not one bound.
+ */
+export const SLACK_PURGE_STATEMENT_TIMEOUT_MS = 2_000;
+
+const SLACK_DELETE_CHUNK = 1_000;
+
+function distinct(values: string[]): string[] {
+  return [...new Set(values)];
+}
+
+function chunk<T>(values: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let start = 0; start < values.length; start += size) {
+    chunks.push(values.slice(start, start + size));
+  }
+  return chunks;
+}
+
+export interface SlackWorkspacePurgeResult {
+  accounts: number;
+  settings: number;
+  /** The members whose links were deleted, for a UI refresh by the caller. */
+  userIds: string[];
+}
+
+export interface SlackAccountsDeleteResult {
+  accounts: number;
+  userIds: string[];
+}
+
+/**
+ * Delete what is held for a Slack workspace: its members' linked accounts
+ * (user tokens), their settings for it, and its installation (bot token), in
+ * one transaction. Safe to repeat. ADR-015: with
+ * `deleteSlackAccountsBySlackUserIds` the only code that deletes Slack rows
+ * because Slack said so.
+ *
+ * `writtenBefore` keeps rows written after that moment: a late event must not
+ * undo a link or an installation made after it happened. Without it,
+ * everything for the workspace goes.
+ */
+export async function purgeSlackWorkspace({
+  db,
+  teamId,
+  writtenBefore,
+}: {
+  db: DB;
+  teamId: string;
+  writtenBefore?: Date;
+}): Promise<SlackWorkspacePurgeResult> {
+  const { accounts, settings } = await withBoundedTx(
+    db,
+    async (tx) => {
+      const accountRows = await tx
+        .delete(schema.slackAccount)
+        .where(
+          and(
+            eq(schema.slackAccount.teamId, teamId),
+            writtenBefore
+              ? lte(schema.slackAccount.updatedAt, writtenBefore)
+              : undefined,
+          ),
+        )
+        .returning({ userId: schema.slackAccount.userId });
+      // With a cutoff, a member whose newer link was kept keeps their
+      // settings too; settings with no link left in the workspace always go.
+      const settingsRows = await tx
+        .delete(schema.slackSettings)
+        .where(
+          and(
+            eq(schema.slackSettings.teamId, teamId),
+            writtenBefore
+              ? sql`not exists (select 1 from ${schema.slackAccount} where ${schema.slackAccount.teamId} = ${teamId} and ${schema.slackAccount.userId} = ${schema.slackSettings.userId})`
+              : undefined,
+          ),
+        )
+        .returning({ userId: schema.slackSettings.userId });
+      await tx
+        .delete(schema.slackInstallation)
+        .where(
+          and(
+            eq(schema.slackInstallation.teamId, teamId),
+            writtenBefore
+              ? lte(schema.slackInstallation.updatedAt, writtenBefore)
+              : undefined,
+          ),
+        );
+      return { accounts: accountRows, settings: settingsRows };
+    },
+    { statementTimeoutMs: SLACK_PURGE_STATEMENT_TIMEOUT_MS },
+  );
+  return {
+    accounts: accounts.length,
+    settings: settings.length,
+    userIds: distinct(accounts.map((row) => row.userId)),
+  };
+}
+
+/**
+ * Delete the linked accounts of the named Slack users in one workspace, and
+ * those members' settings for it. The installation stays: this is what a
+ * revoked user token means (ADR-015).
+ */
+export async function deleteSlackAccountsBySlackUserIds({
+  db,
+  teamId,
+  slackUserIds,
+  linkedBefore,
+}: {
+  db: DB;
+  teamId: string;
+  slackUserIds: string[];
+  /** Only links last written at or before this moment (a late event must not undo a newer link). */
+  linkedBefore?: Date;
+}): Promise<SlackAccountsDeleteResult> {
+  if (slackUserIds.length === 0) {
+    return { accounts: 0, userIds: [] };
+  }
+  const accounts = await withBoundedTx(
+    db,
+    async (tx) => {
+      const accountRows: { userId: string }[] = [];
+      // In chunks: one statement cannot bind more than 65,535 parameters, and
+      // the list comes from the request.
+      for (const ids of chunk(distinct(slackUserIds), SLACK_DELETE_CHUNK)) {
+        const deleted = await tx
+          .delete(schema.slackAccount)
+          .where(
+            and(
+              eq(schema.slackAccount.teamId, teamId),
+              inArray(schema.slackAccount.slackUserId, ids),
+              linkedBefore
+                ? lte(schema.slackAccount.updatedAt, linkedBefore)
+                : undefined,
+            ),
+          )
+          .returning({ userId: schema.slackAccount.userId });
+        if (deleted.length > 0) {
+          await tx.delete(schema.slackSettings).where(
+            and(
+              eq(schema.slackSettings.teamId, teamId),
+              inArray(
+                schema.slackSettings.userId,
+                deleted.map((row) => row.userId),
+              ),
+            ),
+          );
+          accountRows.push(...deleted);
+        }
+      }
+      return accountRows;
+    },
+    { statementTimeoutMs: SLACK_PURGE_STATEMENT_TIMEOUT_MS },
+  );
+  return {
+    accounts: accounts.length,
+    userIds: distinct(accounts.map((row) => row.userId)),
+  };
 }

@@ -35,14 +35,17 @@ is the exception, not the setup below.
 
 ## Smoke test
 
-1. Settings → Integrations → **Connect Slack Workspace**, then **Install Slack
-   App** (an org owner/admin).
+1. Settings → Integrations → **Connect Slack Workspace**, then **Install into
+   \<your organization\>** (an org owner/admin).
 2. In a channel, `/invite @Automata`, then `@Automata <a small task>`.
 3. The bot replies in the thread with the task link.
 4. Install it into a second workspace you administer: proves public
    distribution.
 
 ## Changing the app
+
+For the Slack Marketplace listing (running, changing and submitting it), see
+`docs/runbooks/slack-marketplace-submission.md`.
 
 The manifest is generated from `apps/www/src/lib/slack-app-manifest.ts`, and a
 test fails if the two drift. Every added scope makes each installed workspace

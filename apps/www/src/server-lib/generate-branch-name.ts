@@ -2,6 +2,7 @@ import { generateObject } from "ai";
 import { openai } from "@ai-sdk/openai";
 import * as z from "zod/v4";
 import { generateRandomBranchName } from "@terragon/sandbox/utils";
+import { describeError } from "@/lib/describe-error";
 
 const branchNameSchema = z.object({
   name: z
@@ -13,7 +14,6 @@ export async function generateBranchName(
   threadName: string | null,
   branchPrefix: string,
 ): Promise<string> {
-  console.log("generateBranchName", threadName);
   // Do not modify the provided prefix; use it as-is
   const prefix = branchPrefix;
   // If no thread name provided, skip AI generation and return simple unique branch name
@@ -51,7 +51,9 @@ Generate a name that clearly indicates what's being worked on in this branch.`,
     console.log("[ai/generateObject] response_id:", result.response?.id);
     return `${prefix}${(result.object as z.infer<typeof branchNameSchema>).name}`;
   } catch (error) {
-    console.error("Failed to generate branch name:", error);
+    // A description only: the call error carries the request body, and the
+    // thread name in it can be a member's message text.
+    console.error("Failed to generate branch name:", describeError(error));
     // Fallback to the default random branch name
     return generateRandomBranchName(prefix);
   }
